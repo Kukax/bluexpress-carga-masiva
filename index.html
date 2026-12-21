@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="es-CL">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Carga Masiva de Envíos · Bluexpress</title>
+  <link rel="icon" type="image/png" href="assets/img/bluexpress.png">
+  <link rel="stylesheet" href="assets/css/styles.css">
+</head>
+<body>
+  <div class="brand-strip" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo">
+          <img src="assets/img/bluexpress.png" alt="Bluexpress" width="127" height="85">
+        </div>
+        <div class="brand-divider" aria-hidden="true"></div>
+        <div class="brand-text">
+          <h1>Carga masiva de envíos</h1>
+          <p id="app-subtitle">Prepago &middot; Entrega a domicilio</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="autosave" id="autosave" title="Tus datos se guardan automáticamente en este navegador">
+          <span class="autosave-dot" aria-hidden="true"></span>
+          <span id="autosave-text">Borrador guardado</span>
+        </div>
+        <button type="button" class="btn btn-ghost" id="btn-clear" title="Borrar todos los envíos del borrador">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+          <span>Limpiar</span>
+        </button>
+        <button type="button" class="btn btn-primary" id="btn-export" title="Descargar la planilla lista para subir a Bluexpress">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Exportar planilla</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <section class="stats" aria-label="Resumen de la carga">
+      <article class="stat-card">
+        <div class="stat-icon tone-green">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+        </div>
+        <div class="stat-body">
+          <p class="stat-label">Envíos listos</p>
+          <p class="stat-value" id="stat-ready">0</p>
+          <p class="stat-sub" id="stat-ready-sub">Agrega tu primer envío</p>
+        </div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-icon tone-amber">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </div>
+        <div class="stat-body">
+          <p class="stat-label">Por completar</p>
+          <p class="stat-value" id="stat-pending">0</p>
+          <p class="stat-sub" id="stat-pending-sub">Todo en orden</p>
+        </div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-icon tone-blue">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+        </div>
+        <div class="stat-body">
+          <p class="stat-label">Valor declarado</p>
+          <p class="stat-value" id="stat-total">$0</p>
+          <p class="stat-sub">En envíos listos para exportar</p>
+        </div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-icon tone-cyan">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+        </div>
+        <div class="stat-body">
+          <p class="stat-label">Capacidad de la planilla</p>
+          <p class="stat-value" id="stat-capacity">0 / 50</p>
+          <p class="stat-sub" id="stat-capacity-sub">envíos ingresados</p>
+        </div>
+        <div class="stat-bar" aria-hidden="true"><span id="stat-bar"></span></div>
+      </article>
+    </section>
+
+    <div class="notice" role="note">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+      <p><strong>Ten en cuenta:</strong> la planilla admite hasta <strong>50 envíos</strong> con entrega a domicilio. Los envíos sin garantía tienen cobertura hasta <strong>$85.000</strong>; con garantía, el tope es de 50&nbsp;UF. No se transportan mercancías peligrosas.</p>
+    </div>
+
+    <div class="workspace">
+      <aside class="sidebar card" aria-label="Lista de envíos">
+        <div class="sidebar-head">
+          <div class="sidebar-title">
+            <h2>Envíos</h2>
+            <span class="count-pill" id="sidebar-count">0 de 50</span>
+          </div>
+          <p class="sidebar-sub">Selecciona un envío para editarlo o agrega uno nuevo.</p>
+          <button type="button" class="btn-add" id="btn-add">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span>Agregar envío</span>
+          </button>
+          <div class="ship-search" id="ship-search-wrap" hidden>
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" class="ship-search-input" id="ship-search" placeholder="Buscar envío… (/)" aria-label="Buscar envíos por nombre, comuna, región, teléfono o correo" autocomplete="off" spellcheck="false" maxlength="60">
+          </div>
+        </div>
+        <div class="ship-list" id="ship-list" aria-label="Envíos ingresados"></div>
+        <div class="sidebar-note">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>El borrador se guarda solo en este navegador.</span>
+        </div>
+      </aside>
+
+      <section class="editor card" id="editor" aria-label="Formulario del envío"></section>
+    </div>
+  </main>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="false"></div>
+
+  <noscript>
+    <div style="padding:24px;text-align:center;font-family:sans-serif">Esta aplicación necesita JavaScript activado para funcionar.</div>
+  </noscript>
+
+  <script src="assets/js/zip.js"></script>
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/template-data.js"></script>
+  <script src="assets/js/xlsx-export.js"></script>
+  <script src="assets/js/core.js"></script>
+  <script src="assets/js/app.js"></script>
+</body>
+</html>

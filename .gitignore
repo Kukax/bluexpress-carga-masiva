@@ -1,0 +1,10 @@
+# Dependencias y temporales de pruebas
+node_modules/
+tools/_salida_prueba.xlsx
+__pycache__/
+*.pyc
+
+# Archivos del sistema
+Thumbs.db
+desktop.ini
+.DS_Store

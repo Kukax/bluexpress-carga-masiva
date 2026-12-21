@@ -1,0 +1,1718 @@
+/*
+ * app.js — Interfaz de Carga Masiva Bluexpress
+ * Permite llenar los datos de hasta 50 envíos de forma guiada (con selector de
+ * región y comuna dependiente), guarda un borrador en el navegador y exporta
+ * la planilla oficial rellenada.
+ */
+(function () {
+  'use strict';
+
+  var DATA = window.BX_DATA;
+  var CORE = window.BXCore;
+  var XLSX = window.BXExport;
+
+  function showFatal() {
+    var ed = document.getElementById('editor');
+    if (ed) {
+      ed.innerHTML = '<div class="empty-state"><h2>No se pudieron cargar los datos de la aplicación</h2>' +
+        '<p>Revisa que la carpeta <code>assets</code> esté completa y junto a <code>index.html</code>.</p></div>';
+    }
+  }
+  if (!DATA || !CORE || !XLSX) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', showFatal); else showFatal();
+    return;
+  }
+
+  var MAX_ENVIOS = DATA.maxEnvios;
+  var STORAGE_KEY = 'bx_carga_masiva_borrador_v1';
+  var PHONE_HINT_DEFAULT = 'Acepta 56999999999 o 99999999 (8 dígitos).';
+
+  var REGION_BY_NAME = new Map(DATA.regiones.map(function (r) { return [r.name, r]; }));
+  var TAMANO_VALUES = DATA.tamanos.map(function (t) { return t.value; });
+  var GARANTIA_VALUES = ['No', 'Sí'];
+
+  function $(sel, ctx) { return (ctx || document).querySelector(sel); }
+  function $$(sel, ctx) { return Array.prototype.slice.call((ctx || document).querySelectorAll(sel)); }
+  function esc(value) {
+    return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  var clean = CORE.clean, digits = CORE.digits, pad2 = CORE.pad2;
+
+  /* ------------------------------------------------------------------ */
+  /* Iconos (SVG en línea)                                              */
+  /* ------------------------------------------------------------------ */
+  var ICONS = {
+    plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+    trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/>',
+    copy: '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    check: '<polyline points="20 6 9 17 4 12"/>',
+    checkCircle: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
+    alertTriangle: '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+    alertCircle: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
+    info: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>',
+    user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+    mapPin: '<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>',
+    package: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+    truck: '<rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>',
+    lock: '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    arrowLeft: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
+    arrowRight: '<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>',
+    circle: '<circle cx="12" cy="12" r="8"/>',
+    dot: '<circle cx="12" cy="12" r="4.5" fill="currentColor" stroke="none"/>',
+    fileText: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
+    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'
+  };
+
+  function icon(name) {
+    return '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[name] || '') + '</svg>';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Estado                                                             */
+  /* ------------------------------------------------------------------ */
+  var state = {
+    shipments: [],
+    selectedId: null,
+    prefs: { tamano: '', garantia: 'No' },   // últimos tamaño/garantía usados (para envíos nuevos)
+    query: ''                                 // filtro de la lista lateral (no se guarda en el borrador)
+  };
+  var saveTimer = null;
+  var idCounter = 0;
+  var modalCtx = null;
+  var exporting = false;
+  var regionKeyAt = 0;                        // evita robar el foco al recorrer regiones con el teclado
+
+  function makeId() {
+    idCounter++;
+    return 's' + Date.now().toString(36) + '_' + idCounter.toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+
+  function newShipment(seed) {
+    // Los envíos nuevos heredan el último tamaño y garantía usados (no así datos
+    // de contacto ni dirección). Si viene "seed", sus valores siempre mandan.
+    var prefs = state.prefs || { tamano: '', garantia: 'No' };
+    var s = {
+      id: makeId(),
+      tipoEntrega: DATA.tipoEntrega,
+      nombre: '', apellido: '', telefono: '', correo: '', region: '', comuna: '',
+      calle: '', numero: '', dpto: '', referencia: '', descripcion: '', valor: '',
+      garantia: GARANTIA_VALUES.indexOf(prefs.garantia) !== -1 ? prefs.garantia : 'No',
+      boleta: '',
+      tamano: TAMANO_VALUES.indexOf(prefs.tamano) !== -1 ? prefs.tamano : '',
+      _touched: {}, _showAll: false
+    };
+    if (seed && typeof seed === 'object') {
+      s.nombre = clean(seed.nombre).slice(0, 80);
+      s.apellido = clean(seed.apellido).slice(0, 80);
+      s.telefono = String(seed.telefono || '').trim().slice(0, 20);
+      s.correo = clean(seed.correo).slice(0, 120);
+      s.calle = clean(seed.calle).slice(0, 120);
+      s.numero = clean(seed.numero).slice(0, 20);
+      s.dpto = clean(seed.dpto).slice(0, 40);
+      s.referencia = clean(seed.referencia).slice(0, 160);
+      s.descripcion = clean(seed.descripcion).slice(0, 200);
+      s.boleta = clean(seed.boleta).slice(0, 40);
+      s.valor = digits(seed.valor).replace(/^0+(?=\d)/, '').slice(0, 8);
+      s.garantia = GARANTIA_VALUES.indexOf(seed.garantia) !== -1 ? seed.garantia : 'No';
+      s.tamano = TAMANO_VALUES.indexOf(seed.tamano) !== -1 ? seed.tamano : '';
+      var reg = seed.region ? REGION_BY_NAME.get(seed.region) : null;
+      s.region = reg ? reg.name : '';
+      s.comuna = reg && reg.comunas.indexOf(seed.comuna) !== -1 ? seed.comuna : '';
+    }
+    return s;
+  }
+
+  function stripShipment(s) {
+    var out = { id: s.id };
+    CORE.FIELD_ORDER.forEach(function (k) { out[k] = s[k]; });
+    return out;
+  }
+
+  function validate(s) {
+    return CORE.validateShipment(s, DATA.regiones, GARANTIA_VALUES, TAMANO_VALUES);
+  }
+
+  function currentIndex() {
+    for (var i = 0; i < state.shipments.length; i++) {
+      if (state.shipments[i].id === state.selectedId) return i;
+    }
+    return -1;
+  }
+
+  function current() {
+    var i = currentIndex();
+    return i >= 0 ? state.shipments[i] : null;
+  }
+
+  function statusFromValidation(v) {
+    if (v.empty) {
+      return { key: 'empty', label: 'Vacío', chipClass: 'chip-muted', chipIcon: icon('circle'), chipLabel: 'Envío vacío' };
+    }
+    if (v.valid) {
+      return { key: 'ready', label: 'Listo para exportar', chipClass: 'chip-ready', chipIcon: icon('check'), chipLabel: 'Listo para exportar' };
+    }
+    var label = v.errorCount === 1 ? 'Falta 1 campo' : 'Faltan ' + v.errorCount + ' campos';
+    return { key: 'invalid', label: label, chipClass: 'chip-warn', chipIcon: icon('alertTriangle'), chipLabel: label };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Borrador (localStorage)                                            */
+  /* ------------------------------------------------------------------ */
+  function buildPayload() {
+    return {
+      v: 1,
+      selectedId: state.selectedId,
+      savedAt: Date.now(),
+      prefs: { tamano: state.prefs.tamano, garantia: state.prefs.garantia },
+      shipments: state.shipments.map(stripShipment)
+    };
+  }
+
+  function writeNow() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(buildPayload()));
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function setAutosave(mode) {
+    var box = $('#autosave');
+    var text = $('#autosave-text');
+    if (!box || !text) return;
+    box.classList.toggle('is-saving', mode === 'saving');
+    box.classList.toggle('is-error', mode === 'error');
+    if (mode === 'saving') text.textContent = 'Guardando…';
+    else if (mode === 'error') text.textContent = 'No se pudo guardar el borrador';
+    else if (mode === 'idle') text.textContent = 'Guardado automático';
+    else {
+      var d = new Date();
+      text.textContent = 'Borrador guardado · ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    }
+  }
+
+  function saveDraft(immediate) {
+    setAutosave('saving');
+    clearTimeout(saveTimer);
+    if (immediate) {
+      setAutosave(writeNow() ? 'saved' : 'error');
+      return;
+    }
+    saveTimer = setTimeout(function () {
+      saveTimer = null;
+      setAutosave(writeNow() ? 'saved' : 'error');
+    }, 300);
+  }
+
+  // Reconstruye un envío guardado (borrador o "Deshacer" de Limpiar) conservando su id.
+  function shipmentFromStored(item, seen) {
+    var s = newShipment(item);
+    if (item && typeof item.id === 'string' && item.id && !(seen && seen[item.id])) {
+      s.id = item.id;
+    }
+    if (seen) seen[s.id] = true;
+    return s;
+  }
+
+  function loadState() {
+    var raw = null;
+    try { raw = localStorage.getItem(STORAGE_KEY); } catch (err) { raw = null; }
+    if (raw) {
+      try {
+        var obj = JSON.parse(raw);
+        if (obj && Array.isArray(obj.shipments)) {
+          var pr = obj.prefs && typeof obj.prefs === 'object' ? obj.prefs : {};
+          state.prefs = {
+            tamano: TAMANO_VALUES.indexOf(pr.tamano) !== -1 ? pr.tamano : '',
+            garantia: GARANTIA_VALUES.indexOf(pr.garantia) !== -1 ? pr.garantia : 'No'
+          };
+          var seen = {};
+          var list = obj.shipments.slice(0, MAX_ENVIOS).map(function (item) {
+            return shipmentFromStored(item, seen);
+          });
+          state.shipments = list;
+          var selected = null;
+          for (var i = 0; i < list.length; i++) {
+            if (list[i].id === obj.selectedId) { selected = list[i]; break; }
+          }
+          state.selectedId = selected ? selected.id : (list[0] ? list[0].id : null);
+          return true;
+        }
+      } catch (err) { /* borrador corrupto: se ignora */ }
+    }
+    var first = newShipment();
+    state.shipments = [first];
+    state.selectedId = first.id;
+    return false;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Render: barra lateral                                              */
+  /* ------------------------------------------------------------------ */
+  function shipItemHTML(s, i) {
+    var v = validate(s);
+    var st = statusFromValidation(v);
+    var name = clean((s.nombre || '') + ' ' + (s.apellido || '')) || 'Envío sin datos';
+    var reg = s.region ? REGION_BY_NAME.get(s.region) : null;
+    var sub;
+    if (st.key === 'empty') {
+      sub = 'Sin completar';
+    } else {
+      var parts = [];
+      if (s.comuna) parts.push(s.comuna);
+      if (reg) parts.push(reg.short);
+      sub = parts.length ? parts.join(', ') : st.label;
+    }
+    var selected = s.id === state.selectedId;
+    var statusIcon = st.key === 'ready' ? icon('check') : st.key === 'invalid' ? icon('alertTriangle') : icon('dot');
+    return '<button type="button" class="ship-item' + (selected ? ' is-selected' : '') + '" data-id="' + esc(s.id) + '"' +
+      (selected ? ' aria-current="true"' : '') + ' title="' + esc(name + ' · ' + st.label) + '">' +
+      '<span class="ship-index">' + pad2(i + 1) + '</span>' +
+      '<span class="ship-info"><span class="ship-name">' + esc(name) + '</span><span class="ship-sub">' + esc(sub) + '</span></span>' +
+      '<span class="ship-status status-' + st.key + '">' + statusIcon + '</span>' +
+      '</button>';
+  }
+
+  // Normaliza texto para buscar sin distinguir mayúsculas, tildes ni apóstrofos tipográficos.
+  function norm(value) {
+    var s = String(value === null || value === undefined ? '' : value);
+    if (s.normalize) s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return s.toLowerCase().replace(/[\u2018\u2019`\u00B4]/g, "'");
+  }
+
+  function shipMatchesQuery(s, q) {
+    if (!q) return true;
+    var reg = s.region ? REGION_BY_NAME.get(s.region) : null;
+    var hay = [s.nombre, s.apellido, s.comuna, reg ? reg.short : '', s.region, s.calle, s.numero,
+      s.telefono, s.correo, s.descripcion, s.boleta, s.valor].join(' ');
+    return norm(hay).indexOf(q) !== -1;
+  }
+
+  function activeQuery() {
+    return norm(state.query || '').trim();
+  }
+
+  function setQuery(value) {
+    state.query = String(value === null || value === undefined ? '' : value);
+    var input = $('#ship-search');
+    if (input && input.value !== state.query) input.value = state.query;
+    renderSidebar();
+  }
+
+  function resetQuery() {
+    state.query = '';
+    var input = $('#ship-search');
+    if (input) input.value = '';
+  }
+
+  function renderSidebar() {
+    var list = $('#ship-list');
+    if (!list) return;
+    var prevScroll = list.scrollTop;
+    var total = state.shipments.length;
+    var q = activeQuery();
+    var shown = 0;
+    var html = state.shipments.map(function (s, i) {
+      if (q && !shipMatchesQuery(s, q)) return '';
+      shown++;
+      return shipItemHTML(s, i);
+    }).join('');
+    if (!shown) {
+      html = q
+        ? '<div class="ship-empty"><span>Sin resultados para “' + esc(clean(state.query)) + '”.</span>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="clear-search">Limpiar búsqueda</button></div>'
+        : '<div class="ship-empty"><span>No hay envíos en el borrador.</span></div>';
+    }
+    list.innerHTML = html;
+    list.scrollTop = q ? 0 : prevScroll;
+
+    var searchWrap = $('#ship-search-wrap');
+    if (searchWrap) searchWrap.hidden = total < 2 && !q;
+
+    var count = $('#sidebar-count');
+    if (count) {
+      count.textContent = q ? shown + ' de ' + total : total + ' de ' + MAX_ENVIOS;
+      count.title = q ? 'Resultados de la búsqueda' : 'Envíos en el borrador';
+    }
+    var add = $('#btn-add');
+    if (add) {
+      add.disabled = total >= MAX_ENVIOS;
+      add.title = total >= MAX_ENVIOS
+        ? 'La plantilla admite hasta ' + MAX_ENVIOS + ' envíos'
+        : 'Agregar un nuevo envío (Ctrl+Enter)';
+    }
+  }
+
+  function refreshSidebarItem(id) {
+    var idx = -1;
+    for (var i = 0; i < state.shipments.length; i++) {
+      if (state.shipments[i].id === id) { idx = i; break; }
+    }
+    var el = document.querySelector('.ship-item[data-id="' + id + '"]');
+    if (idx < 0 || !el) return;
+    // Se actualiza en el lugar (no se reemplaza el <button>) para no perder clics
+    var tmp = document.createElement('div');
+    tmp.innerHTML = shipItemHTML(state.shipments[idx], idx);
+    var fresh = tmp.firstElementChild;
+    el.className = fresh.className;
+    el.title = fresh.title;
+    if (fresh.hasAttribute('aria-current')) el.setAttribute('aria-current', 'true');
+    else el.removeAttribute('aria-current');
+    el.innerHTML = fresh.innerHTML;
+  }
+
+  function scrollSelectedIntoView() {
+    var list = $('#ship-list');
+    if (!list) return;
+    var item = list.querySelector('.ship-item.is-selected');
+    if (!item) return;
+    var lr = list.getBoundingClientRect();
+    var ir = item.getBoundingClientRect();
+    if (ir.top < lr.top + 4) list.scrollTop -= (lr.top + 4 - ir.top);
+    else if (ir.bottom > lr.bottom - 4) list.scrollTop += (ir.bottom - lr.bottom + 4);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Render: resumen                                                    */
+  /* ------------------------------------------------------------------ */
+  function refreshStats() {
+    var ready = 0, invalid = 0, totalValor = 0, nonEmpty = 0, anyData = false;
+    state.shipments.forEach(function (s) {
+      var v = validate(s);
+      if (v.empty) return;
+      anyData = true;
+      nonEmpty++;
+      if (v.valid) {
+        ready++;
+        totalValor += parseInt(digits(s.valor) || '0', 10);
+      } else {
+        invalid++;
+      }
+    });
+
+    $('#stat-ready').textContent = String(ready);
+    $('#stat-ready-sub').textContent = nonEmpty
+      ? 'de ' + nonEmpty + (nonEmpty === 1 ? ' envío ingresado' : ' envíos ingresados')
+      : 'Agrega tu primer envío';
+    $('#stat-pending').textContent = String(invalid);
+    $('#stat-pending-sub').textContent = invalid
+      ? 'Revisa los campos marcados'
+      : (nonEmpty ? 'Todo en orden' : 'Sin envíos ingresados');
+    $('#stat-total').textContent = CORE.formatCLP(totalValor);
+
+    var total = state.shipments.length;
+    $('#stat-capacity').textContent = total + ' / ' + MAX_ENVIOS;
+    $('#stat-capacity-sub').textContent = total >= MAX_ENVIOS ? 'Límite de la plantilla alcanzado' : 'de ' + MAX_ENVIOS + ' permitidos';
+    $('#stat-bar').style.width = Math.min(100, (total / MAX_ENVIOS) * 100) + '%';
+
+    var clearBtn = $('#btn-clear');
+    if (clearBtn) clearBtn.disabled = total === 0 || (total === 1 && !anyData);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Render: editor                                                     */
+  /* ------------------------------------------------------------------ */
+  function wrapField(cfg) {
+    var label = '<label class="field-label" for="f-' + cfg.name + '">' + esc(cfg.label) +
+      (cfg.required ? ' <span class="req" aria-hidden="true">*</span>' : '') +
+      (cfg.optional ? '<span class="pill-tag">Opcional</span>' : '') + '</label>';
+    return '<div class="field span-' + cfg.span + '" data-wrap="' + cfg.name + '">' +
+      label +
+      '<div class="control">' + cfg.control + (cfg.validMark ? '<span class="valid-mark" aria-hidden="true">' + icon('check') + '</span>' : '') + '</div>' +
+      (cfg.hint ? '<p class="field-hint"' + (cfg.hintAttr || '') + '>' + cfg.hint + '</p>' : '') +
+      (cfg.warn ? '<p class="field-warn" data-warn-for="' + cfg.name + '" hidden></p>' : '') +
+      '<p class="field-error" id="err-' + cfg.name + '" data-error-for="' + cfg.name + '" role="alert" hidden></p>' +
+      '</div>';
+  }
+
+  function inputHTML(cfg) {
+    var attrs = [
+      'type="' + (cfg.type || 'text') + '"',
+      'class="input' + (cfg.extraClass ? ' ' + cfg.extraClass : '') + '"',
+      'id="f-' + cfg.name + '"',
+      'data-field="' + cfg.name + '"',
+      'value="' + esc(cfg.value || '') + '"',
+      'placeholder="' + esc(cfg.placeholder || '') + '"',
+      'autocomplete="' + (cfg.autocomplete || 'off') + '"',
+      'aria-describedby="err-' + cfg.name + '"'
+    ];
+    if (cfg.inputmode) attrs.push('inputmode="' + cfg.inputmode + '"');
+    if (cfg.maxlength) attrs.push('maxlength="' + cfg.maxlength + '"');
+    if (cfg.required) attrs.push('aria-required="true"');
+    if (cfg.spellcheck === false) attrs.push('spellcheck="false"');
+    return '<input ' + attrs.join(' ') + '>';
+  }
+
+  function emptyStateHTML() {
+    return '<div class="empty-state">' +
+      '<div class="empty-illustration">' + icon('package') + '</div>' +
+      '<h2>No hay envíos en este borrador</h2>' +
+      '<p>Agrega tu primer envío para comenzar a llenar la planilla. Puedes ingresar hasta ' + MAX_ENVIOS + ' envíos con entrega a domicilio.</p>' +
+      '<button type="button" class="btn btn-primary" data-action="add-first">' + icon('plus') + '<span>Agregar primer envío</span></button>' +
+      '</div>';
+  }
+
+  function editorHTML() {
+    var idx = currentIndex();
+    var total = state.shipments.length;
+    if (idx < 0) return emptyStateHTML();
+    var s = state.shipments[idx];
+    var st = statusFromValidation(validate(s));
+    var reg = s.region ? REGION_BY_NAME.get(s.region) : null;
+
+    /* --- Cabecera --- */
+    var head = '<div class="editor-head">' +
+      '<div class="editor-title">' +
+      '<span class="envio-num">Envío #' + pad2(idx + 1) + '</span>' +
+      '<span class="chip ' + st.chipClass + '" data-editor-status>' + st.chipIcon + '<span>' + esc(st.chipLabel) + '</span></span>' +
+      '</div>' +
+      '<div class="editor-actions">' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="duplicate"' + (total >= MAX_ENVIOS ? ' disabled title="Límite de ' + MAX_ENVIOS + ' envíos alcanzado"' : ' title="Crear una copia de este envío"') + '>' + icon('copy') + '<span>Duplicar</span></button>' +
+      '<button type="button" class="btn btn-danger-ghost btn-sm" data-action="delete" title="Eliminar este envío">' + icon('trash') + '<span>Eliminar</span></button>' +
+      '</div>' +
+      '</div>';
+
+    /* --- Sección 1: Destinatario --- */
+    var sec1 = '<section class="form-section">' +
+      '<div class="section-head"><div class="section-icon tone-blue">' + icon('user') + '</div>' +
+      '<div class="section-titles"><h3>Datos del destinatario</h3><p>Quién recibe el envío y cómo contactarlo.</p></div></div>' +
+      '<div class="form-grid">' +
+      wrapField({
+        name: 'nombre', span: 3, label: 'Nombre', required: true,
+        control: inputHTML({ name: 'nombre', value: s.nombre, placeholder: 'Ej: Juan Carlos', maxlength: 80, autocomplete: 'off', required: true }),
+      }) +
+      wrapField({
+        name: 'apellido', span: 3, label: 'Apellido', required: true,
+        control: inputHTML({ name: 'apellido', value: s.apellido, placeholder: 'Ej: Pérez Muñoz', maxlength: 80, autocomplete: 'off', required: true }),
+      }) +
+      wrapField({
+        name: 'telefono', span: 3, label: 'Teléfono', required: true, validMark: true,
+        control: inputHTML({ name: 'telefono', value: s.telefono, placeholder: 'Ej: 912345678', type: 'tel', inputmode: 'tel', maxlength: 20, required: true }),
+        hint: PHONE_HINT_DEFAULT, hintAttr: ' data-hint-for="telefono"'
+      }) +
+      wrapField({
+        name: 'correo', span: 3, label: 'Correo electrónico', required: true, validMark: true,
+        control: inputHTML({ name: 'correo', value: s.correo, placeholder: 'Ej: nombre@correo.com', type: 'email', inputmode: 'email', maxlength: 120, required: true, spellcheck: false }),
+      }) +
+      '</div></section>';
+
+    /* --- Sección 2: Dirección de entrega --- */
+    var regionOpts = DATA.regiones.map(function (r) {
+      return '<option value="' + esc(r.name) + '"' + (r.name === s.region ? ' selected' : '') + ' title="' + esc(r.name) + '">' + esc(r.short) + '</option>';
+    }).join('');
+    var regionSelect = '<select class="select" id="f-region" data-field="region" autocomplete="off" aria-required="true" aria-describedby="err-region">' +
+      '<option value="">Selecciona una región…</option>' + regionOpts + '</select>';
+
+    var comunaOpts = reg ? reg.comunas.map(function (c) {
+      return '<option value="' + esc(c) + '"' + (c === s.comuna ? ' selected' : '') + '>' + esc(c) + '</option>';
+    }).join('') : '';
+    var comunaSelect = '<select class="select" id="f-comuna" data-field="comuna" autocomplete="off" aria-required="true" aria-describedby="err-comuna"' + (reg ? '' : ' disabled') + '>' +
+      '<option value="">' + (reg ? 'Selecciona una comuna…' : 'Selecciona una región primero') + '</option>' + comunaOpts + '</select>';
+    var comunaHint = reg
+      ? reg.comunas.length + ' comunas disponibles en ' + esc(reg.short) + '.'
+      : 'Se habilita al elegir la región.';
+
+    var sec2 = '<section class="form-section">' +
+      '<div class="section-head"><div class="section-icon tone-cyan">' + icon('mapPin') + '</div>' +
+      '<div class="section-titles"><h3>Dirección de entrega</h3><p>Dónde llegará el envío. La comuna se filtra según la región.</p></div></div>' +
+      '<div class="form-grid">' +
+      '<div class="field span-2">' +
+      '<label class="field-label" for="f-tipoEntrega">Tipo de entrega <span class="req" aria-hidden="true">*</span><span class="pill-tag">Fijo</span></label>' +
+      '<div class="readonly-control" id="f-tipoEntrega" tabindex="-1" aria-readonly="true" title="Único tipo de entrega disponible para carga masiva">' + icon('truck') + '<span>Domicilio</span><span class="ro-lock">' + icon('lock') + '</span></div>' +
+      '<p class="field-hint">Único tipo disponible en carga masiva.</p>' +
+      '</div>' +
+      wrapField({
+        name: 'region', span: 2, label: 'Región', required: true,
+        control: regionSelect
+      }) +
+      wrapField({
+        name: 'comuna', span: 2, label: 'Comuna', required: true,
+        control: comunaSelect,
+        hint: comunaHint, hintAttr: ' data-comuna-hint'
+      }) +
+      wrapField({
+        name: 'calle', span: 3, label: 'Nombre de la calle', required: true,
+        control: inputHTML({ name: 'calle', value: s.calle, placeholder: 'Ej: Av. Providencia', maxlength: 120, required: true }),
+      }) +
+      wrapField({
+        name: 'numero', span: 1, label: 'N° Domicilio', required: true,
+        control: inputHTML({ name: 'numero', value: s.numero, placeholder: '1234', maxlength: 20, required: true }),
+      }) +
+      wrapField({
+        name: 'dpto', span: 2, label: 'Dpto / Oficina', optional: true,
+        control: inputHTML({ name: 'dpto', value: s.dpto, placeholder: 'Ej: Depto 52 B', maxlength: 40 }),
+      }) +
+      wrapField({
+        name: 'referencia', span: 6, label: 'Referencia para la entrega', optional: true,
+        control: inputHTML({ name: 'referencia', value: s.referencia, placeholder: 'Ej: Frente a la plaza, edificio azul', maxlength: 160 }),
+        hint: 'Ayuda al courier a ubicar la dirección.'
+      }) +
+      '</div></section>';
+
+    /* --- Sección 3: Contenido --- */
+    var valorFormatted = CORE.formatMiles(s.valor);
+    var garantiaSeg = '<div class="seg" role="radiogroup" aria-labelledby="lbl-garantia">' +
+      GARANTIA_VALUES.map(function (g) {
+        return '<label class="seg-opt"><input type="radio" name="garantia" value="' + g + '" data-field="garantia"' + (s.garantia === g ? ' checked' : '') + '><span>' + g + '</span></label>';
+      }).join('') + '</div>';
+    var garantiaHint = s.garantia === 'Sí'
+      ? 'Carga asegurada con cobro adicional (tope 50 UF).'
+      : 'Cobertura sin costo hasta $85.000.';
+
+    var sizeCards = '<div class="size-grid" role="radiogroup" aria-labelledby="lbl-tamano">' +
+      DATA.tamanos.map(function (t) {
+        return '<label class="size-opt">' +
+          '<input type="radio" name="tamano" value="' + esc(t.value) + '" data-field="tamano"' + (s.tamano === t.value ? ' checked' : '') + '>' +
+          '<span class="size-box"><span class="size-letter">' + esc(t.value) + '</span><span class="size-range">' + esc(t.rango) + '</span><span class="size-tick">' + icon('check') + '</span></span>' +
+          '</label>';
+      }).join('') + '</div>';
+
+    var sec3 = '<section class="form-section">' +
+      '<div class="section-head"><div class="section-icon tone-green">' + icon('package') + '</div>' +
+      '<div class="section-titles"><h3>Contenido del envío</h3><p>Qué estás enviando y cuánto valor declaras.</p></div></div>' +
+      '<div class="form-grid">' +
+      wrapField({
+        name: 'descripcion', span: 6, label: 'Descripción del contenido', required: true,
+        control: inputHTML({ name: 'descripcion', value: s.descripcion, placeholder: 'Ej: 2 poleras y un par de zapatillas', maxlength: 200, required: true }),
+      }) +
+      wrapField({
+        name: 'valor', span: 2, label: 'Valor del contenido', required: true,
+        control: '<div class="input-affix"><span class="affix" aria-hidden="true">$</span>' +
+          inputHTML({ name: 'valor', value: valorFormatted, placeholder: '0', inputmode: 'numeric', maxlength: 10, required: true, extraClass: '' }) + '</div>',
+        hint: 'Monto en pesos, sin decimales.'
+      }) +
+      wrapField({
+        name: 'boleta', span: 2, label: 'N° Boleta / Factura', optional: true,
+        control: inputHTML({ name: 'boleta', value: s.boleta, placeholder: 'Ej: 123456', maxlength: 40 }),
+        warn: true
+      }) +
+      '<div class="field span-2" data-wrap="garantia">' +
+      '<span class="field-label" id="lbl-garantia">Garantía <span class="req" aria-hidden="true">*</span></span>' +
+      '<div class="control">' + garantiaSeg + '</div>' +
+      '<p class="field-hint" data-garantia-hint>' + garantiaHint + '</p>' +
+      '<p class="field-error" id="err-garantia" data-error-for="garantia" role="alert" hidden></p>' +
+      '</div>' +
+      '<div class="field span-6" data-wrap="tamano">' +
+      '<span class="field-label" id="lbl-tamano">Tamaño del envío <span class="req" aria-hidden="true">*</span></span>' +
+      '<div class="control">' + sizeCards + '</div>' +
+      '<p class="field-hint">Elige considerando el mayor valor entre el peso físico y el volumétrico (largo × ancho × alto ÷ 4000).</p>' +
+      '<p class="field-error" id="err-tamano" data-error-for="tamano" role="alert" hidden></p>' +
+      '</div>' +
+      '</div></section>';
+
+    /* --- Pie --- */
+    var navPair = total > 1
+      ? '<div class="nav-pair">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="prev" title="Envío anterior (Alt+↑)"' + (idx === 0 ? ' disabled' : '') + '>' + icon('arrowLeft') + '<span>Anterior</span></button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="next" title="Envío siguiente (Alt+↓)"' + (idx === total - 1 ? ' disabled' : '') + '><span>Siguiente</span>' + icon('arrowRight') + '</button>' +
+        '</div>'
+      : '<span></span>';
+    var kbdHint = '<div class="kbd-hint">' +
+      '<span><kbd>Enter</kbd> siguiente campo</span>' +
+      '<span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> agregar otro</span>' +
+      '<span><kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> cambiar envío</span>' +
+      '</div>';
+    var foot = '<div class="editor-foot">' + navPair + kbdHint +
+      '<button type="button" class="btn btn-soft" data-action="add"' + (total >= MAX_ENVIOS ? ' disabled title="Límite de ' + MAX_ENVIOS + ' envíos alcanzado"' : ' title="Agregar otro envío (Ctrl+Enter)"') + '>' + icon('plus') + '<span>Agregar otro envío</span></button>' +
+      '</div>';
+
+    return head + '<div data-dup-slot></div>' + '<div class="editor-body">' + sec1 + sec2 + sec3 + '</div>' + foot;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Actualización fina del editor (sin re-renderizar inputs)           */
+  /* ------------------------------------------------------------------ */
+  function updateFieldUI(s, field, v) {
+    var wrap = document.querySelector('#editor [data-wrap="' + field + '"]');
+    if (!wrap) return;
+    v = v || validate(s);
+    var msg = v.errors[field] || '';
+    var show = !!msg && (s._showAll || !!s._touched[field]);
+    wrap.classList.toggle('has-error', show);
+    $$('[data-field="' + field + '"]', wrap).forEach(function (ctrl) {
+      if (show) ctrl.setAttribute('aria-invalid', 'true');
+      else ctrl.removeAttribute('aria-invalid');
+    });
+    var errEl = wrap.querySelector('[data-error-for="' + field + '"]');
+    if (errEl) {
+      errEl.textContent = show ? msg : '';
+      errEl.hidden = !show;
+    }
+    if (wrap.querySelector('.valid-mark')) {
+      var val = String(s[field] === null || s[field] === undefined ? '' : s[field]).trim();
+      wrap.classList.toggle('is-valid', !!val && !msg);
+    }
+  }
+
+  function updateGarantiaHint(s) {
+    var hint = document.querySelector('#editor [data-garantia-hint]');
+    if (!hint) return;
+    hint.textContent = s.garantia === 'Sí'
+      ? 'Carga asegurada con cobro adicional (tope 50 UF).'
+      : 'Cobertura sin costo hasta $85.000.';
+  }
+
+  function updateBoletaWarning(s, v) {
+    var wrap = document.querySelector('#editor [data-wrap="boleta"]');
+    if (!wrap) return;
+    var el = wrap.querySelector('[data-warn-for="boleta"]');
+    v = v || validate(s);
+    var show = !!v.warnings.boleta;
+    if (el) {
+      el.textContent = show ? v.warnings.boleta : '';
+      el.hidden = !show;
+    }
+    wrap.classList.toggle('has-warn', show);
+  }
+
+  function updateComunaHint(s) {
+    var hint = document.querySelector('#editor [data-comuna-hint]');
+    if (!hint) return;
+    var reg = s.region ? REGION_BY_NAME.get(s.region) : null;
+    hint.textContent = reg
+      ? reg.comunas.length + ' comunas disponibles en ' + reg.short + '.'
+      : 'Se habilita al elegir la región.';
+  }
+
+  function updateEditorStatus(s, v) {
+    var chip = document.querySelector('#editor [data-editor-status]');
+    if (!chip) return;
+    var st = statusFromValidation(v || validate(s));
+    chip.className = 'chip ' + st.chipClass;
+    chip.innerHTML = st.chipIcon + '<span>' + esc(st.chipLabel) + '</span>';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Aviso de posible duplicado                                         */
+  /* ------------------------------------------------------------------ */
+  function findDupFor(s) {
+    var idx = state.shipments.indexOf(s);
+    if (idx < 0) return null;
+    for (var i = 0; i < state.shipments.length; i++) {
+      if (i === idx) continue;
+      var fields = CORE.duplicateMatch(s, state.shipments[i]);
+      if (fields.length) return { index: i, shipment: state.shipments[i], fields: fields };
+    }
+    return null;
+  }
+
+  function duplicateWarningHTML(s) {
+    var dup = findDupFor(s);
+    if (!dup) return '';
+    var name = clean((dup.shipment.nombre || '') + ' ' + (dup.shipment.apellido || '')) || 'sin nombre';
+    return '<div class="dup-warn" role="status">' + icon('alertTriangle') +
+      '<span><strong>Posible duplicado:</strong> comparte ' + CORE.duplicateText(dup.fields) +
+      ' con el <strong>Envío #' + pad2(dup.index + 1) + '</strong> (' + esc(name) + '). Revisa si es el mismo destinatario.</span></div>';
+  }
+
+  function updateDuplicateWarning(s) {
+    var slot = document.querySelector('#editor [data-dup-slot]');
+    if (!slot) return;
+    slot.innerHTML = duplicateWarningHTML(s);
+  }
+
+  function syncEditorState(s) {
+    var v = validate(s);
+    CORE.FIELD_ORDER.forEach(function (f) { updateFieldUI(s, f, v); });
+    updateGarantiaHint(s);
+    updateBoletaWarning(s, v);
+    updateComunaHint(s);
+    updateEditorStatus(s, v);
+    updateDuplicateWarning(s);
+  }
+
+  function rebuildComunaSelect(s) {
+    var sel = document.getElementById('f-comuna');
+    if (!sel) return;
+    var reg = s.region ? REGION_BY_NAME.get(s.region) : null;
+    var html = '<option value="">' + (reg ? 'Selecciona una comuna…' : 'Selecciona una región primero') + '</option>';
+    if (reg) {
+      html += reg.comunas.map(function (c) {
+        return '<option value="' + esc(c) + '"' + (c === s.comuna ? ' selected' : '') + '>' + esc(c) + '</option>';
+      }).join('');
+    }
+    sel.innerHTML = html;
+    sel.disabled = !reg;
+    sel.value = s.comuna || '';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Render principal                                                   */
+  /* ------------------------------------------------------------------ */
+  function renderEditor(opts) {
+    opts = opts || {};
+    var editor = $('#editor');
+    if (!editor) return;
+    // Mientras se reemplaza el HTML, si había un campo enfocado el navegador
+    // dispara focusout de forma síncrona. El atributo data-ship-id permite saber
+    // a qué envío pertenecía ese campo (el anterior) y no confundirlo con el nuevo.
+    editor.innerHTML = editorHTML();
+    var rendered = current();
+    if (rendered) editor.setAttribute('data-ship-id', rendered.id);
+    else editor.removeAttribute('data-ship-id');
+    if (opts.animate) {
+      editor.classList.remove('swap-in');
+      void editor.offsetWidth;
+      editor.classList.add('swap-in');
+    }
+    var s = current();
+    if (s) {
+      syncEditorState(s);
+      if (opts.focusField) focusField(opts.focusField);
+      else if (opts.focusFirst) focusField('nombre');
+    }
+  }
+
+  function renderAll(opts) {
+    renderSidebar();
+    renderEditor(opts);
+    refreshStats();
+  }
+
+  function focusElement(el) {
+    if (!el) return;
+    try { el.focus({ preventScroll: true }); } catch (err) { el.focus(); }
+    var wrap = el.closest('.field') || el;
+    if (wrap.scrollIntoView) wrap.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  function focusField(field) {
+    if (!field) return;
+    var editor = $('#editor');
+    if (!editor) return;
+    var el = editor.querySelector('[data-field="' + field + '"]');
+    if (el && el.type === 'radio') {
+      el = editor.querySelector('[data-field="' + field + '"]:checked') || el;
+    }
+    focusElement(el);
+  }
+
+  // Controles del formulario en orden de tabulación (en cada grupo de radios solo el marcado).
+  function editorFocusables() {
+    var editor = $('#editor');
+    if (!editor) return [];
+    var els = $$('input:not([disabled]):not([type="hidden"]), select:not([disabled])', editor);
+    var out = [];
+    var group = null;
+    var groupName = null;
+    els.forEach(function (el) {
+      if (el.type === 'radio') {
+        if (el.name !== groupName) {
+          groupName = el.name;
+          group = { first: el, checked: el.checked ? el : null };
+          out.push(group);
+        } else if (el.checked) {
+          group.checked = el;
+        }
+      } else {
+        groupName = null;
+        group = null;
+        out.push(el);
+      }
+    });
+    return out.map(function (x) {
+      return x && x.first ? (x.checked || x.first) : x;
+    });
+  }
+
+  function focusNextFrom(el) {
+    var list = editorFocusables();
+    var i = list.indexOf(el);
+    if (i < 0 || i >= list.length - 1) return;
+    var next = list[i + 1];
+    if (!next) return;
+    focusElement(next);
+    if (next.tagName === 'INPUT' && next.type !== 'radio' && next.select) {
+      // Enter en un campo de texto deja el cursor listo para escribir en el siguiente.
+      var len = next.value.length;
+      try { next.setSelectionRange(len, len); } catch (err) { /* sin selección */ }
+    }
+  }
+
+  function focusSelectedShipItem() {
+    var item = document.querySelector('#ship-list .ship-item.is-selected');
+    if (!item) return;
+    try { item.focus({ preventScroll: true }); } catch (err) { item.focus(); }
+    scrollSelectedIntoView();
+  }
+
+  function onShipmentEdited(s, field) {
+    // Recordar último tamaño/garantía para los próximos envíos nuevos.
+    if (field === 'tamano' && TAMANO_VALUES.indexOf(s.tamano) !== -1) state.prefs.tamano = s.tamano;
+    if (field === 'garantia' && GARANTIA_VALUES.indexOf(s.garantia) !== -1) state.prefs.garantia = s.garantia;
+    var v = validate(s);
+    updateFieldUI(s, field, v);
+    if (field === 'garantia') {
+      updateGarantiaHint(s);
+      updateFieldUI(s, 'boleta', v);
+      updateBoletaWarning(s, v);
+    } else if (field === 'boleta') {
+      updateBoletaWarning(s, v);
+    }
+    updateEditorStatus(s, v);
+    updateDuplicateWarning(s);
+    refreshSidebarItem(s.id);
+    refreshStats();
+    saveDraft();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Acciones sobre envíos                                              */
+  /* ------------------------------------------------------------------ */
+  function selectShipment(id, opts) {
+    opts = opts || {};
+    if (state.selectedId === id) {
+      if (opts.focusField) focusField(opts.focusField);
+      return;
+    }
+    state.selectedId = id;
+    renderSidebar();
+    renderEditor({ animate: true, focusField: opts.focusField });
+    refreshStats();
+    scrollSelectedIntoView();
+    saveDraft(true);
+  }
+
+  function addShipment() {
+    if (state.shipments.length >= MAX_ENVIOS) {
+      showToast('La plantilla admite hasta ' + MAX_ENVIOS + ' envíos.', { type: 'warning' });
+      return;
+    }
+    var cur = current();
+    if (cur && validate(cur).empty) {
+      // Reutiliza el envío vacío que ya está seleccionado
+      focusField('nombre');
+      showToast('Completa el envío actual antes de agregar otro.', { type: 'info', duration: 2400 });
+      return;
+    }
+    var s = newShipment();
+    state.shipments.push(s);
+    state.selectedId = s.id;
+    renderAll({ animate: true, focusFirst: true });
+    var list = $('#ship-list');
+    if (list) list.scrollTop = list.scrollHeight;
+    saveDraft(true);
+  }
+
+  function duplicateCurrent() {
+    var idx = currentIndex();
+    if (idx < 0) return;
+    if (state.shipments.length >= MAX_ENVIOS) {
+      showToast('La plantilla admite hasta ' + MAX_ENVIOS + ' envíos.', { type: 'warning' });
+      return;
+    }
+    var copy = newShipment(stripShipment(state.shipments[idx]));
+    state.shipments.splice(idx + 1, 0, copy);
+    state.selectedId = copy.id;
+    renderAll({ animate: true });
+    scrollSelectedIntoView();
+    saveDraft(true);
+    showToast('Envío duplicado. Ajusta los datos si es necesario.', { type: 'success', duration: 2600 });
+  }
+
+  function deleteCurrent() {
+    var idx = currentIndex();
+    if (idx < 0) return;
+    var removed = state.shipments.splice(idx, 1)[0];
+    var nextIdx = Math.min(idx, state.shipments.length - 1);
+    state.selectedId = nextIdx >= 0 ? state.shipments[nextIdx].id : null;
+    renderAll({ animate: true });
+    scrollSelectedIntoView();
+    saveDraft(true);
+    showToast('Envío #' + pad2(idx + 1) + ' eliminado.', {
+      type: 'info', duration: 6000, actionLabel: 'Deshacer',
+      onAction: function () {
+        if (state.shipments.length >= MAX_ENVIOS) {
+          showToast('No se pudo deshacer: la lista ya tiene ' + MAX_ENVIOS + ' envíos.', { type: 'warning', duration: 3000 });
+          return;
+        }
+        var at = Math.min(idx, state.shipments.length);
+        state.shipments.splice(at, 0, removed);
+        state.selectedId = removed.id;
+        renderAll({ animate: true });
+        scrollSelectedIntoView();
+        saveDraft(true);
+      }
+    });
+  }
+
+  function selectRelative(delta) {
+    // Si hay una búsqueda activa, se navega solo entre los envíos visibles.
+    if (activeQuery()) {
+      var items = $$('#ship-list .ship-item');
+      var ids = items.map(function (el) { return el.getAttribute('data-id'); });
+      if (!ids.length) return;
+      var pos = ids.indexOf(state.selectedId);
+      var targetPos;
+      if (pos < 0) targetPos = delta >= 0 ? 0 : ids.length - 1;
+      else {
+        targetPos = pos + delta;
+        if (targetPos < 0 || targetPos >= ids.length) return;
+      }
+      selectShipment(ids[targetPos]);
+      return;
+    }
+    var idx = currentIndex();
+    if (idx < 0) return;
+    var next = idx + delta;
+    if (next < 0 || next >= state.shipments.length) return;
+    selectShipment(state.shipments[next].id);
+  }
+
+  function clearAll() {
+    // Respaldo para poder deshacer desde el aviso inferior.
+    var snapshot = {
+      selectedId: state.selectedId,
+      shipments: state.shipments.map(stripShipment)
+    };
+    resetQuery();
+    var fresh = newShipment();
+    state.shipments = [fresh];
+    state.selectedId = fresh.id;
+    closeModal();
+    renderAll({ animate: true });
+    scrollSelectedIntoView();
+    try { localStorage.removeItem(STORAGE_KEY); } catch (err) { /* sin almacenamiento */ }
+    saveDraft(true);
+    showToast('Borrador borrado. Puedes empezar de nuevo.', {
+      type: 'info', duration: 7000, actionLabel: 'Deshacer',
+      onAction: function () {
+        if (!snapshot.shipments.length) return;
+        var seen = {};
+        var list = snapshot.shipments.map(function (item) { return shipmentFromStored(item, seen); });
+        state.shipments = list;
+        var sel = null;
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].id === snapshot.selectedId) { sel = list[i]; break; }
+        }
+        state.selectedId = sel ? sel.id : (list[0] ? list[0].id : null);
+        renderAll({ animate: true });
+        scrollSelectedIntoView();
+        saveDraft(true);
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Exportación                                                        */
+  /* ------------------------------------------------------------------ */
+  function setExportBusy(busy) {
+    var btn = $('#btn-export');
+    if (!btn) return;
+    btn.disabled = busy;
+    btn.classList.toggle('is-busy', busy);
+    var label = btn.querySelector('span');
+    if (label) label.textContent = busy ? 'Generando planilla…' : 'Exportar planilla';
+  }
+
+  function downloadBytes(bytes, filename) {
+    var blob = new Blob([bytes], { type: CORE.MIME_XLSX });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+  }
+
+  function buildRows(list) {
+    return list.map(function (s) { return CORE.toRow(s, DATA.tipoEntrega); });
+  }
+
+  function exportShipments(list, omittedCount) {
+    if (exporting) return;
+    exporting = true;
+    setExportBusy(true);
+    var rows = buildRows(list);
+    XLSX.buildXlsx(rows).then(function (bytes) {
+      var filename = CORE.buildFileName(new Date());
+      downloadBytes(bytes, filename);
+      var total = rows.reduce(function (acc, r) { return acc + (parseInt(r.valor, 10) || 0); }, 0);
+      openSuccessModal({
+        name: filename,
+        bytes: bytes,
+        count: rows.length,
+        total: total,
+        omitted: omittedCount || 0
+      });
+    }).catch(function (err) {
+      console.error(err);
+      openFailureModal(err && err.message ? err.message : String(err));
+    }).then(function () {
+      exporting = false;
+      setExportBusy(false);
+    });
+  }
+
+  function handleExportClick() {
+    if (exporting) return;
+    var results = state.shipments.map(function (s) { return { s: s, v: validate(s) }; });
+    var emptyList = results.filter(function (r) { return r.v.empty; });
+    var invalid = results.filter(function (r) { return !r.v.empty && !r.v.valid; });
+    var ready = results.filter(function (r) { return r.v.valid; });
+
+    if (!ready.length && !invalid.length) {
+      showToast('Agrega al menos un envío para poder exportar la planilla.', { type: 'warning' });
+      if (current()) focusField('nombre'); else addShipment();
+      return;
+    }
+    if (invalid.length) {
+      invalid.forEach(function (r) { r.s._showAll = true; });
+      renderSidebar();
+      renderEditor({});
+      refreshStats();
+      scrollSelectedIntoView();
+      openExportErrorsModal(invalid, ready, emptyList);
+      return;
+    }
+    exportShipments(ready.map(function (r) { return r.s; }), emptyList.length);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Modales                                                            */
+  /* ------------------------------------------------------------------ */
+  var modalRoot = null;
+
+  function onModalKeydown(e) {
+    if (!modalCtx) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeModal();
+      return;
+    }
+    if (e.key === 'Tab') {
+      var modal = modalRoot ? modalRoot.querySelector('.modal') : null;
+      if (!modal) return;
+      var focusables = $$('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])', modal)
+        .filter(function (el) { return el.offsetParent !== null || el === document.activeElement; });
+      if (!focusables.length) return;
+      var first = focusables[0];
+      var last = focusables[focusables.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  }
+
+  function openModal(html) {
+    modalRoot = $('#modal-root');
+    modalCtx = { lastFocus: document.activeElement };
+    modalRoot.innerHTML = '<div class="modal-backdrop" data-backdrop>' + html + '</div>';
+    document.body.classList.add('modal-open');
+    var backdrop = modalRoot.querySelector('[data-backdrop]');
+    backdrop.addEventListener('mousedown', function (e) {
+      if (e.target === backdrop && modalCtx) closeModal();
+    });
+    document.addEventListener('keydown', onModalKeydown, true);
+    var target = modalRoot.querySelector('[data-autofocus]') || modalRoot.querySelector('.modal button');
+    if (target) setTimeout(function () { if (document.contains(target)) { try { target.focus(); } catch (err) { /* nada */ } } }, 40);
+  }
+
+  function closeModal() {
+    if (!modalCtx) return;
+    var lf = modalCtx.lastFocus;
+    modalCtx = null;
+    document.removeEventListener('keydown', onModalKeydown, true);
+    if (modalRoot) modalRoot.innerHTML = '';
+    document.body.classList.remove('modal-open');
+    if (lf && typeof lf.focus === 'function' && document.contains(lf)) {
+      try { lf.focus({ preventScroll: true }); } catch (err) { /* nada */ }
+    }
+  }
+
+  function openConfirmClear() {
+    var total = state.shipments.length;
+    var dataCount = 0;
+    state.shipments.forEach(function (s) { if (!validate(s).empty) dataCount++; });
+    var detail = dataCount
+      ? 'los <strong>' + dataCount + '</strong> ' + (dataCount === 1 ? 'envío ingresado' : 'envíos ingresados')
+      : (total === 1 ? 'el envío' : 'los ' + total + ' envíos');
+    var html = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">' +
+      '<div class="modal-head"><div class="modal-icon tone-red">' + icon('trash') + '</div>' +
+      '<div class="modal-heading"><h2 class="modal-title" id="modal-title">¿Borrar todos los envíos?</h2>' +
+      '<p class="modal-text">Se eliminarán ' + detail + ' y el borrador guardado en este navegador.</p></div></div>' +
+      '<div class="modal-body"><div class="confirm-box">Si solo quieres corregir un dato, cierra este aviso y edita el envío. Si borras, tendrás unos segundos para deshacerlo desde el aviso inferior.</div></div>' +
+      '<div class="modal-foot">' +
+      '<button type="button" class="btn btn-ghost" data-modal-close data-autofocus><span>Cancelar</span></button>' +
+      '<button type="button" class="btn btn-danger" id="modal-confirm-clear">' + icon('trash') + '<span>Sí, borrar todo</span></button>' +
+      '</div></div>';
+    openModal(html);
+    modalRoot.querySelector('[data-modal-close]').addEventListener('click', closeModal);
+    modalRoot.querySelector('#modal-confirm-clear').addEventListener('click', clearAll);
+  }
+
+  function openExportErrorsModal(invalid, ready, emptyList) {
+    var items = invalid.map(function (r) {
+      var s = r.s;
+      var v = r.v;
+      var idx = state.shipments.indexOf(s);
+      var nm = clean((s.nombre || '') + ' ' + (s.apellido || '')) || 'Sin nombre';
+      var msgs = Object.keys(r.v.errors).map(function (k) { return r.v.errors[k]; });
+      var shown = msgs.slice(0, 3).join(' · ') + (msgs.length > 3 ? ' · +' + (msgs.length - 3) + ' más' : '');
+      return '<div class="err-item">' +
+        '<span class="err-num">' + pad2(idx + 1) + '</span>' +
+        '<div class="err-info"><p class="err-name">' + esc(nm) + '</p><p class="err-msgs">' + esc(shown) + '</p></div>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-goto="' + esc(s.id) + '"><span>Revisar</span></button>' +
+        '</div>';
+    }).join('');
+
+    var notes = [];
+    if (emptyList.length) {
+      notes.push(emptyList.length === 1
+        ? '1 envío vacío no se incluirá en la planilla.'
+        : emptyList.length + ' envíos vacíos no se incluirán en la planilla.');
+    }
+    var totalReady = ready.length;
+    var countText = invalid.length === 1 ? 'Hay 1 envío por completar' : 'Hay ' + invalid.length + ' envíos por completar';
+    var lead = totalReady
+      ? 'Estos envíos tienen campos pendientes o con formato inválido. Los otros <strong>' + totalReady + '</strong> ' + (totalReady === 1 ? 'ya está listo' : 'ya están listos') + ' para exportar.'
+      : 'Estos envíos tienen campos pendientes o con formato inválido. Completa al menos uno para poder exportar la planilla.';
+    var readyLabel = totalReady === 1 ? 'Exportar el envío listo' : 'Exportar solo los ' + totalReady + ' envíos listos';
+
+    var html = '<div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="modal-title">' +
+      '<div class="modal-head"><div class="modal-icon tone-amber">' + icon('alertTriangle') + '</div>' +
+      '<div class="modal-heading"><h2 class="modal-title" id="modal-title">' + countText + '</h2>' +
+      '<p class="modal-text">' + lead + '</p></div></div>' +
+      '<div class="modal-body">' +
+      '<div class="err-list">' + items + '</div>' +
+      (notes.length ? '<p class="modal-note warn">' + icon('info') + '<span>' + esc(notes.join(' ')) + '</span></p>' : '') +
+      '</div>' +
+      '<div class="modal-foot">' +
+      '<button type="button" class="btn btn-ghost" data-modal-close' + (totalReady ? '' : ' data-autofocus') + '><span>Volver a revisar</span></button>' +
+      (totalReady ? '<button type="button" class="btn btn-primary" id="modal-export-ready" data-autofocus>' + icon('download') + '<span>' + readyLabel + '</span></button>' : '') +
+      '</div></div>';
+
+    openModal(html);
+
+    function goToShipment(target) {
+      if (!target) { closeModal(); return; }
+      var id = target.id;
+      var firstInvalid = CORE.firstErrorField(validate(target));
+      closeModal();
+      if (state.selectedId !== id) selectShipment(id, { focusField: firstInvalid });
+      else focusField(firstInvalid);
+    }
+
+    // "Volver a revisar": cierra y lleva al primer envío con errores
+    modalRoot.querySelector('[data-modal-close]').addEventListener('click', function () {
+      goToShipment(invalid[0] ? invalid[0].s : null);
+    });
+    $$('[data-goto]', modalRoot).forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var id = btn.getAttribute('data-goto');
+        var target = null;
+        state.shipments.forEach(function (s) { if (s.id === id) target = s; });
+        goToShipment(target);
+      });
+    });
+    var exp = modalRoot.querySelector('#modal-export-ready');
+    if (exp) {
+      exp.addEventListener('click', function () {
+        var omitted = invalid.length + emptyList.length;
+        closeModal();
+        exportShipments(ready.map(function (r) { return r.s; }), omitted);
+      });
+    }
+  }
+
+  function openSuccessModal(info) {
+    var html = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">' +
+      '<div class="modal-head"><div class="modal-icon tone-green">' + icon('checkCircle') + '</div>' +
+      '<div class="modal-heading"><h2 class="modal-title" id="modal-title">¡Planilla lista para subir!</h2>' +
+      '<p class="modal-text">Se descargó el archivo con la plantilla oficial de Bluexpress ya rellenada.</p></div></div>' +
+      '<div class="modal-body">' +
+      '<div class="file-chip">' + icon('fileText') + '<span>' + esc(info.name) + '</span></div>' +
+      '<div class="summary-box">' +
+      '<div class="summary-row"><span>Envíos exportados</span><span>' + info.count + '</span></div>' +
+      '<div class="summary-row"><span>Valor declarado total</span><span>' + CORE.formatCLP(info.total) + '</span></div>' +
+      (info.omitted ? '<div class="summary-row"><span>Envíos omitidos</span><span>' + info.omitted + '</span></div>' : '') +
+      '</div>' +
+      '<div class="next-step">' + icon('arrowRight') + '<span>Ahora ingresa a <strong>Bluexpress → Carga Masiva</strong> y sube este archivo para cargar tus envíos.</span></div>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+      '<button type="button" class="btn btn-ghost push-left" id="modal-start-new" title="Borra el borrador actual para comenzar una carga nueva">' + icon('plus') + '<span>Empezar nueva carga</span></button>' +
+      '<button type="button" class="btn btn-ghost" id="modal-redownload">' + icon('download') + '<span>Descargar de nuevo</span></button>' +
+      '<button type="button" class="btn btn-primary" data-modal-close data-autofocus><span>Entendido</span></button>' +
+      '</div></div>';
+    openModal(html);
+    modalRoot.querySelector('[data-modal-close]').addEventListener('click', closeModal);
+    modalRoot.querySelector('#modal-redownload').addEventListener('click', function () {
+      downloadBytes(info.bytes, info.name);
+      showToast('Archivo descargado nuevamente.', { type: 'success', duration: 2200 });
+    });
+    modalRoot.querySelector('#modal-start-new').addEventListener('click', function () {
+      // Limpia el borrador (con opción de Deshacer en el aviso inferior).
+      clearAll();
+      focusField('nombre');
+    });
+  }
+
+  function openFailureModal(message) {
+    var html = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">' +
+      '<div class="modal-head"><div class="modal-icon tone-red">' + icon('alertCircle') + '</div>' +
+      '<div class="modal-heading"><h2 class="modal-title" id="modal-title">No se pudo generar la planilla</h2>' +
+      '<p class="modal-text">Ocurrió un problema al armar el archivo. Vuelve a intentarlo; si el problema continúa, revisa que la plantilla no haya sido modificada.</p></div></div>' +
+      '<div class="modal-body"><div class="confirm-box"><strong>Detalle:</strong> ' + esc(message) + '</div></div>' +
+      '<div class="modal-foot"><button type="button" class="btn btn-primary" data-modal-close data-autofocus><span>Entendido</span></button></div>' +
+      '</div>';
+    openModal(html);
+    modalRoot.querySelector('[data-modal-close]').addEventListener('click', closeModal);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Avisos flotantes (toasts)                                          */
+  /* ------------------------------------------------------------------ */
+  function showToast(message, opts) {
+    opts = opts || {};
+    var root = $('#toast-root');
+    if (!root) return;
+    var type = opts.type || 'success';
+    var ic = type === 'success' ? 'checkCircle' : type === 'warning' ? 'alertTriangle' : type === 'error' ? 'alertCircle' : 'info';
+    var el = document.createElement('div');
+    el.className = 'toast toast-' + type;
+    el.setAttribute('role', type === 'warning' || type === 'error' ? 'alert' : 'status');
+    el.innerHTML = '<span class="toast-ic">' + icon(ic) + '</span><span class="toast-msg"></span>';
+    el.querySelector('.toast-msg').textContent = message;
+    var timer = null;
+    function remove() {
+      clearTimeout(timer);
+      el.classList.remove('show');
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 260);
+    }
+    if (opts.actionLabel && typeof opts.onAction === 'function') {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-action';
+      btn.textContent = opts.actionLabel;
+      btn.addEventListener('click', function () {
+        try { opts.onAction(); } finally { remove(); }
+      });
+      el.appendChild(btn);
+    }
+    while (root.children.length >= 3) root.removeChild(root.firstElementChild);
+    root.appendChild(el);
+    requestAnimationFrame(function () { el.classList.add('show'); });
+    timer = setTimeout(remove, opts.duration || 3200);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Eventos                                                            */
+  /* ------------------------------------------------------------------ */
+  function closestField(target) {
+    return target && target.closest ? target.closest('[data-field]') : null;
+  }
+
+  // Devuelve el envío al que pertenece el editor renderizado. Si el foco se pierde
+  // justo al re-renderizar (p. ej. al cambiar de envío o agregar otro con un atajo
+  // de teclado), el atributo data-ship-id todavía apunta al envío anterior: así no
+  // se escriben datos del envío anterior en el envío recién seleccionado.
+  function editorOwnerShipment() {
+    var editor = $('#editor');
+    var id = editor ? editor.getAttribute('data-ship-id') : null;
+    if (id) {
+      for (var i = 0; i < state.shipments.length; i++) {
+        if (state.shipments[i].id === id) return state.shipments[i];
+      }
+    }
+    return current();
+  }
+
+  // Para eventos de edición en vivo: debe ser el control que está en el DOM y
+  // pertenecer al envío mostrado actualmente.
+  function liveEditorShipment(el) {
+    if (el && el.id) {
+      var live = document.getElementById(el.id);
+      if (live !== el) return null;
+    }
+    var owner = editorOwnerShipment();
+    if (!owner) return null;
+    return owner.id === state.selectedId ? owner : null;
+  }
+
+  function onEditorInput(e) {
+    var el = closestField(e.target);
+    if (!el || el.type === 'radio' || el.tagName === 'SELECT') return;
+    var s = liveEditorShipment(el);
+    if (!s) return;
+    var field = el.getAttribute('data-field');
+
+    if (field === 'valor') {
+      // Se reformatea con separador de miles manteniendo el cursor en su lugar
+      // (si no, al editar un dígito del medio lo escrito se iba al final).
+      var rawVal = el.value;
+      var caret = el.selectionStart;
+      var rawDigits = digits(rawVal);
+      var beforeCaret = (caret === null || caret === undefined) ? rawDigits.length : digits(rawVal.slice(0, caret)).length;
+      var trimmedDigits = rawDigits.replace(/^0+(?=\d)/, '');
+      var leadingZeros = rawDigits.length - trimmedDigits.length;
+      var d = trimmedDigits.slice(0, 8);
+      s.valor = d;
+      var formatted = CORE.formatMiles(d);
+      if (el.value !== formatted) {
+        el.value = formatted;
+        if (caret !== null && caret !== undefined) {
+          var target = Math.max(0, Math.min(beforeCaret - leadingZeros, d.length));
+          var pos = 0, seenDigits = 0;
+          while (pos < formatted.length && seenDigits < target) {
+            if (formatted.charAt(pos) >= '0' && formatted.charAt(pos) <= '9') seenDigits++;
+            pos++;
+          }
+          try { el.setSelectionRange(pos, pos); } catch (err) { /* sin selección de texto */ }
+        }
+      }
+    } else if (field === 'telefono') {
+      var cleaned = el.value.replace(/[^\d\s+\-().]/g, '').slice(0, 20);
+      if (el.value !== cleaned) el.value = cleaned;
+      s.telefono = cleaned;
+      var hint = document.querySelector('#editor [data-hint-for="telefono"]');
+      if (hint) hint.textContent = PHONE_HINT_DEFAULT;
+    } else {
+      s[field] = el.value;
+    }
+    onShipmentEdited(s, field);
+  }
+
+  function onEditorChange(e) {
+    var el = closestField(e.target);
+    if (!el) return;
+    var s = liveEditorShipment(el);
+    if (!s) return;
+    var field = el.getAttribute('data-field');
+
+    if (el.type === 'radio') {
+      s[field] = el.value;
+      s._touched[field] = true;
+      onShipmentEdited(s, field);
+      return;
+    }
+    if (field === 'region') {
+      var prevComuna = s.comuna;
+      s.region = el.value;
+      s._touched.region = true;
+      var reg = s.region ? REGION_BY_NAME.get(s.region) : null;
+      if (s.comuna && (!reg || reg.comunas.indexOf(s.comuna) === -1)) {
+        s.comuna = '';
+        if (prevComuna) {
+          s._touched.comuna = true;
+          if (reg) showToast('La comuna anterior no está en ' + reg.short + '. Elígela nuevamente.', { type: 'info', duration: 2800 });
+        }
+      }
+      rebuildComunaSelect(s);
+      updateComunaHint(s);
+      onShipmentEdited(s, 'region');
+      var v = validate(s);
+      updateFieldUI(s, 'comuna', v);
+      updateEditorStatus(s, v);
+      // Al elegir una región con el mouse (o confirmando con Enter), el foco pasa
+      // a Comuna para seguir llenando sin tocar el mouse. Si se está recorriendo
+      // el selector con flechas, se respeta el foco para no cambiar la comuna sin querer.
+      if (reg && !s.comuna && Date.now() - regionKeyAt > 500) {
+        focusField('comuna');
+      }
+      return;
+    }
+    if (field === 'comuna') {
+      s.comuna = el.value;
+      s._touched.comuna = true;
+      onShipmentEdited(s, 'comuna');
+      return;
+    }
+    s[field] = el.value;
+    s._touched[field] = true;
+    onShipmentEdited(s, field);
+  }
+
+  function onEditorFocusOut(e) {
+    var el = closestField(e.target);
+    if (!el || el.type === 'radio' || el.tagName === 'SELECT') return;
+    var s = editorOwnerShipment();
+    if (!s) return;
+    // Si el control ya fue reemplazado (cambio de envío en curso), se guardan los
+    // datos normalizados en su envío original sin tocar la interfaz del nuevo.
+    var displayed = s.id === state.selectedId && (!el.id || document.getElementById(el.id) === el);
+    var field = el.getAttribute('data-field');
+    var raw = el.value;
+
+    if (field === 'telefono') {
+      var trimmed = raw.trim();
+      if (trimmed) {
+        var normalized = CORE.normalizePhone(trimmed);
+        if (CORE.isValidPhone(trimmed) && normalized !== trimmed) {
+          s.telefono = normalized;
+          el.value = normalized;
+          var hint = document.querySelector('#editor [data-hint-for="telefono"]');
+          if (hint) hint.textContent = 'Ajustado automáticamente a ' + normalized + ' para Bluexpress.';
+        } else {
+          s.telefono = trimmed;
+          if (trimmed !== raw) el.value = trimmed;
+        }
+      } else {
+        s.telefono = '';
+      }
+    } else if (field === 'valor') {
+      s.valor = digits(raw).replace(/^0+(?=\d)/, '').slice(0, 8);
+      el.value = CORE.formatMiles(s.valor);
+    } else if (field === 'correo') {
+      var mail = raw.replace(/\s+/g, '').trim();
+      if (mail !== raw) el.value = mail;
+      s.correo = mail;
+    } else {
+      var t = raw.replace(/\s+/g, ' ').trim();
+      if (t !== raw) el.value = t;
+      s[field] = t;
+    }
+
+    s._touched[field] = true;
+    if (!displayed) {
+      saveDraft();
+      return;
+    }
+    var v = validate(s);
+    updateFieldUI(s, field, v);
+    if (field === 'boleta') updateBoletaWarning(s, v);
+    updateEditorStatus(s, v);
+    updateDuplicateWarning(s);
+    refreshSidebarItem(s.id);
+    refreshStats();
+    saveDraft();
+  }
+
+  function onEditorClick(e) {
+    var btn = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
+    if (!btn || btn.disabled) return;
+    var action = btn.getAttribute('data-action');
+    if (action === 'prev') selectRelative(-1);
+    else if (action === 'next') selectRelative(1);
+    else if (action === 'duplicate') duplicateCurrent();
+    else if (action === 'delete') deleteCurrent();
+    else if (action === 'add' || action === 'add-first') addShipment();
+  }
+
+  function onShipListClick(e) {
+    var clearBtn = e.target && e.target.closest ? e.target.closest('[data-action="clear-search"]') : null;
+    if (clearBtn) {
+      resetQuery();
+      renderSidebar();
+      var si = $('#ship-search');
+      if (si) si.focus();
+      return;
+    }
+    var item = e.target && e.target.closest ? e.target.closest('.ship-item') : null;
+    if (!item) return;
+    var id = item.getAttribute('data-id');
+    selectShipment(id);
+    // Mantiene el foco en la lista para poder seguir navegando con flechas.
+    focusSelectedShipItem();
+  }
+
+  function onShipListKeydown(e) {
+    var item = e.target && e.target.closest ? e.target.closest('.ship-item') : null;
+    if (!item) return;
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    var key = e.key;
+    if (key === 'ArrowDown') {
+      e.preventDefault();
+      selectRelative(1);
+      focusSelectedShipItem();
+    } else if (key === 'ArrowUp') {
+      e.preventDefault();
+      selectRelative(-1);
+      focusSelectedShipItem();
+    } else if (key === 'Home' || key === 'End') {
+      e.preventDefault();
+      var items = $$('#ship-list .ship-item');
+      if (!items.length) return;
+      var target = key === 'Home' ? items[0] : items[items.length - 1];
+      selectShipment(target.getAttribute('data-id'));
+      focusSelectedShipItem();
+    } else if (key === 'Escape' && activeQuery()) {
+      e.preventDefault();
+      resetQuery();
+      renderSidebar();
+      var si = $('#ship-search');
+      if (si) si.focus();
+    }
+  }
+
+  function onSearchKeydown(e) {
+    if (e.key === 'Escape') {
+      var input = e.target;
+      if (input.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        resetQuery();
+        renderSidebar();
+      } else {
+        input.blur();
+      }
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      selectRelative(1);
+      focusSelectedShipItem();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      selectRelative(-1);
+      focusSelectedShipItem();
+    } else if (e.key === 'Enter') {
+      var items = $$('#ship-list .ship-item');
+      if (items.length === 1) {
+        e.preventDefault();
+        selectShipment(items[0].getAttribute('data-id'));
+        var first = $('#editor [data-field="nombre"]');
+        if (first) focusElement(first);
+      }
+    }
+  }
+
+  function isTextEntry(el) {
+    if (!el || !el.tagName) return false;
+    if (el.isContentEditable) return true;
+    var tag = el.tagName;
+    return tag === 'TEXTAREA' || tag === 'SELECT' ||
+      (tag === 'INPUT' && ['radio', 'checkbox', 'button', 'submit', 'reset', 'file'].indexOf(String(el.type || '').toLowerCase()) === -1);
+  }
+
+  function isPlainTextInput(el) {
+    if (!el || el.tagName !== 'INPUT') return false;
+    return ['radio', 'checkbox', 'button', 'submit', 'reset', 'file'].indexOf(String(el.type || 'text').toLowerCase()) === -1;
+  }
+
+  function addShipmentFromShortcut() {
+    var cur = current();
+    if (cur) {
+      var v = validate(cur);
+      if (v.empty) { addShipment(); return; }
+      if (!v.valid) {
+        cur._showAll = true;
+        syncEditorState(cur);
+        refreshSidebarItem(cur.id);
+        refreshStats();
+        scrollSelectedIntoView();
+        focusField(CORE.firstErrorField(v));
+        showToast('Completa los campos marcados antes de agregar otro envío.', { type: 'warning', duration: 3000 });
+        return;
+      }
+    }
+    addShipment();
+  }
+
+  function onGlobalKeydown(e) {
+    if (modalCtx || e.defaultPrevented || e.isComposing) return;
+    var target = e.target;
+    var tag = target && target.tagName ? target.tagName : '';
+    var key = e.key;
+    var mod = e.ctrlKey || e.metaKey;
+    var editor = $('#editor');
+    var inEditor = !!(editor && target && typeof editor.contains === 'function' && editor.contains(target));
+
+    // Recorrer el selector de región con teclado no debe robar el foco a Comuna.
+    if (target && target.id === 'f-region' &&
+        (key === 'ArrowUp' || key === 'ArrowDown' || key === 'ArrowLeft' || key === 'ArrowRight' ||
+         key === 'Home' || key === 'End' || key === 'PageUp' || key === 'PageDown')) {
+      regionKeyAt = Date.now();
+    }
+
+    // Ctrl+Enter (o Cmd+Enter): agregar otro envío.
+    if (mod && !e.altKey && key === 'Enter') {
+      if (target && target.id === 'ship-search') return;
+      e.preventDefault();
+      addShipmentFromShortcut();
+      return;
+    }
+
+    // Alt+↑ / Alt+↓: envío anterior / siguiente.
+    if (e.altKey && !mod && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      e.preventDefault();
+      selectRelative(key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+
+    // "/" fuera de un campo: ir al buscador de la lista.
+    if (key === '/' && !mod && !e.altKey && !isTextEntry(target)) {
+      var wrap = $('#ship-search-wrap');
+      var search = $('#ship-search');
+      if (wrap && !wrap.hidden && search) {
+        e.preventDefault();
+        search.focus();
+        search.select();
+      }
+      return;
+    }
+
+    // Enter en un campo de texto del editor: pasar al siguiente control.
+    // (En selectores y radios se conserva el comportamiento nativo.)
+    if (key === 'Enter' && !mod && !e.altKey && !e.shiftKey && inEditor && isPlainTextInput(target)) {
+      e.preventDefault();
+      focusNextFrom(target);
+    }
+  }
+
+  function flushDraft() {
+    if (!saveTimer) return;
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    setAutosave(writeNow() ? 'saved' : 'error');
+  }
+
+  function bindEvents() {
+    $('#btn-add').addEventListener('click', addShipment);
+    $('#btn-clear').addEventListener('click', openConfirmClear);
+    $('#btn-export').addEventListener('click', handleExportClick);
+    $('#ship-list').addEventListener('click', onShipListClick);
+    $('#ship-list').addEventListener('keydown', onShipListKeydown);
+
+    var search = $('#ship-search');
+    if (search) {
+      search.addEventListener('input', function () { setQuery(search.value); });
+      search.addEventListener('keydown', onSearchKeydown);
+    }
+
+    var editor = $('#editor');
+    editor.addEventListener('input', onEditorInput);
+    editor.addEventListener('change', onEditorChange);
+    editor.addEventListener('focusout', onEditorFocusOut);
+    editor.addEventListener('click', onEditorClick);
+
+    document.addEventListener('keydown', onGlobalKeydown);
+    window.addEventListener('pagehide', flushDraft);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') flushDraft();
+    });
+  }
+
+  function init() {
+    var restored = loadState();
+    var subtitle = $('#app-subtitle');
+    if (subtitle) {
+      subtitle.textContent = 'Prepago · Plantilla Bluexpress v' + DATA.version + ' · Entrega a domicilio';
+    }
+    bindEvents();
+    renderAll({ animate: false });
+    setAutosave('idle');
+
+    if (restored) {
+      var dataCount = 0;
+      state.shipments.forEach(function (s) { if (!validate(s).empty) dataCount++; });
+      if (dataCount > 0) {
+        setTimeout(function () {
+          showToast('Borrador restaurado: ' + dataCount + (dataCount === 1 ? ' envío guardado' : ' envíos guardados') + ' en este navegador.', { type: 'info', duration: 3600 });
+        }, 400);
+      }
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
