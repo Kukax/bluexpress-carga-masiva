@@ -20,7 +20,8 @@ listo para subir a Bluexpress.
 > El borrador se guarda automáticamente en este navegador (almacenamiento local). La aplicación
 > funciona sin Internet: lo único que se consulta en línea son las **sugerencias de dirección**
 > mientras escribes la calle (ver más abajo). El resto de los datos —nombre, teléfono, correo,
-> valores, etc.— nunca sale de tu computador.
+> valores, etc.— nunca sale de tu computador. Las últimas direcciones que elijas de las
+> sugerencias también se recuerdan solo en este navegador para reutilizarlas sin conexión.
 
 ## Obtener una copia (primera vez)
 
@@ -82,21 +83,28 @@ Detalles:
 - **Contenido**: descripción, valor en pesos con separador de miles (se puede editar un dígito
   del medio sin que el cursor salte), garantía (No / Sí), N° de boleta o factura (opcional; se
   avisa si eliges garantía y no indicas boleta) y tamaño XS / S / M / L con sus rangos de peso.
+  Si eliges garantía **No** con un valor sobre **$85.000**, se muestra un aviso de cobertura
+  (informativo: no bloquea la exportación).
 - **Validación**: los errores aparecen al salir del campo o al intentar exportar, con foco en el
   primer campo pendiente. La lista lateral muestra el estado de cada envío (listo / incompleto / vacío).
-- **Aviso de posible duplicado**: si dos envíos comparten teléfono (normalizado) o correo, el
-  editor lo avisa indicando con qué envío coincide. Es solo un aviso: no bloquea la exportación.
-  Útil al usar **Duplicar**, que copia todos los datos del envío.
+- **Aviso de posible duplicado**: si dos envíos comparten teléfono (normalizado) o correo, la lista
+  marca ambos envíos y el editor avisa indicando con qué envío coincide (se actualiza al editar).
+  Al exportar se muestra una advertencia con los pares detectados; puedes volver a revisar o
+  exportar de todos modos. Útil al usar **Duplicar**, que copia todos los datos del envío.
 - **Lista lateral con búsqueda**: con 2 o más envíos aparece un buscador por nombre, comuna,
-  región, calle, teléfono, correo, descripción, boleta o valor (sin distinguir mayúsculas ni
-  tildes). El contador muestra los resultados filtrados.
+  región, calle, N° Domicilio, Dpto, referencia, tamaño, garantía, teléfono, correo, descripción,
+  boleta o valor (sin distinguir mayúsculas ni tildes). El contador muestra los resultados
+  filtrados y tanto la lista como el contador se actualizan al editar aunque haya un filtro activo.
 - **Acciones**: duplicar envío, eliminar con **Deshacer**, navegación anterior/siguiente, y
   **Limpiar** para borrar el borrador completo (también se puede **Deshacer** durante unos segundos).
+- **En pantallas estrechas (móvil/tablet)**: al tocar un envío de la lista la vista y el foco pasan
+  al formulario, y el pie del editor con **Anterior / Siguiente** y **Agregar otro envío** queda
+  fijo abajo mientras completas los datos.
 - **Al terminar de exportar**: el modal de éxito permite **Descargar de nuevo**, **Entendido**
   (mantiene el borrador) o **Empezar nueva carga** (limpia el borrador para comenzar otro lote,
   con opción de **Deshacer**).
 
-### Sugerencias de dirección (en línea)
+### Sugerencias de dirección (en línea y recientes sin conexión)
 
 - Se consultan a **ArcGIS World Geocoding** de Esri (`geocode.arcgis.com`) mientras escribes en
   **Calle**, después de una pausa breve (~350 ms) y desde 3 caracteres. La consulta se limita a
@@ -104,13 +112,21 @@ Detalles:
 - **Qué se envía**: solo el texto escrito en **Calle** (y la región/coordenada aproximada de
   sesgo). Al elegir una sugerencia se envía además su identificador para obtener el detalle de
   comuna/región si hace falta. Las peticiones no llevan cookies ni otros datos del formulario.
+- **Direcciones recientes sin conexión**: las últimas direcciones elegidas desde las sugerencias
+  (hasta 8) se guardan solo en este navegador, en una clave aparte del borrador. Si no hay
+  conexión, el servicio falla o no devuelve coincidencias para lo escrito, se ofrecen con la
+  etiqueta **Reciente** las que coincidan; al elegirlas se completan Región, Comuna, Calle y
+  N° Domicilio sin consultar Internet. No se mezclan con los resultados en línea normales y se
+  pueden borrar limpiando los datos del sitio en el navegador.
 - Si el servicio no responde (sin Internet, error o tiempo de espera agotado), la lista muestra
   un aviso y la aplicación sigue funcionando igual: Región, Comuna, Calle y N° Domicilio se
-  pueden completar y corregir manualmente, y la exportación funciona sin conexión.
+  pueden completar y corregir manualmente (o reutilizar desde las direcciones recientes), y la
+  exportación funciona sin conexión.
 - Los resultados sugeridos son referenciales; revisa que calle y número correspondan a la
   dirección real antes de exportar.
 - La lista se puede usar con teclado (`↑`/`↓`, `Enter`, `Esc`, `Tab`), mouse o pantalla táctil.
-  Para evitar consultas innecesarias, las respuestas se reutilizan durante unos minutos en memoria.
+  Para evitar consultas innecesarias, las respuestas en línea se reutilizan durante unos minutos
+  en memoria.
 
 ### Atajos de teclado
 
@@ -181,6 +197,7 @@ tools/test_export.mjs           Pruebas de exportación (node tools/test_export.
 tools/verify_export.py          Verificación del .xlsx generado (requiere openpyxl)
 tools/test_ui.mjs               Prueba de interfaz en Chrome (requiere playwright-core)
 tools/test_ui_qol.mjs           Prueba de atajos, búsqueda, duplicados y preferencias
+tools/test_ui_qol_fixes.mjs     Prueba de duplicados globales, búsqueda, cobertura, móvil y recientes
 tools/test_ui_autocomplete.mjs  Prueba de sugerencias de dirección con respuestas simuladas
 ```
 
@@ -194,13 +211,14 @@ node tools/test_export.mjs
 python tools/verify_export.py tools/_salida_prueba.xlsx
 ```
 
-Las pruebas de interfaz usan Chrome headless y `playwright-core` (la de autocompletado simula las
-respuestas de ArcGIS, por lo que no necesita Internet):
+Las pruebas de interfaz usan Chrome headless y `playwright-core` (las de autocompletado y arreglos
+QOL simulan las respuestas de ArcGIS, por lo que no necesitan Internet):
 
 ```powershell
 npm install --no-save playwright-core
 node tools/test_ui.mjs
 node tools/test_ui_qol.mjs
+node tools/test_ui_qol_fixes.mjs
 node tools/test_ui_autocomplete.mjs
 ```
 

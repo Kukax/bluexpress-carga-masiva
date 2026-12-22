@@ -107,6 +107,15 @@ t('garantía Sí sin boleta => advertencia, no error', () => {
   assert.equal(val(base({ garantia: 'Sí', boleta: 'B-1' })).warnings.boleta, undefined);
 });
 
+t('aviso de cobertura sin garantía sobre $85.000', () => {
+  assert.equal(val(base({ valor: '45990', garantia: 'No' })).warnings.cobertura, undefined);
+  assert.equal(val(base({ valor: '85000', garantia: 'No' })).warnings.cobertura, undefined);
+  const high = val(base({ valor: '85001', garantia: 'No' }));
+  assert.ok(high.warnings.cobertura);
+  assert.equal(high.valid, true);
+  assert.equal(val(base({ valor: '150000', garantia: 'Sí', boleta: 'B-1' })).warnings.cobertura, undefined);
+});
+
 t('garantía o tamaño inválidos', () => {
   assert.ok(val(base({ garantia: 'Quizás' })).errors.garantia);
   assert.ok(val(base({ tamano: 'XL' })).errors.tamano);

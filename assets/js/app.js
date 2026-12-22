@@ -25,6 +25,7 @@
 
   var MAX_ENVIOS = DATA.maxEnvios;
   var STORAGE_KEY = 'bx_carga_masiva_borrador_v1';
+  var RECENT_ADDR_KEY = 'bx_carga_masiva_direcciones_recientes_v1';
   var PHONE_HINT_DEFAULT = 'Acepta 56999999999 o 99999999 (8 dígitos).';
 
   var REGION_BY_NAME = new Map(DATA.regiones.map(function (r) { return [r.name, r]; }));
@@ -63,7 +64,8 @@
     circle: '<circle cx="12" cy="12" r="8"/>',
     dot: '<circle cx="12" cy="12" r="4.5" fill="currentColor" stroke="none"/>',
     fileText: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
-    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'
+    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>'
   };
 
   function icon(name) {
@@ -94,6 +96,9 @@
   var ADDR_DEBOUNCE_MS = 350;
   var ADDR_CACHE_TTL = 5 * 60 * 1000;
   var ADDR_MAX = 6;
+  var RECENT_ADDR_MAX = 8;
+  var RECENT_MATCH_MAX = 3;
+  var recentAddrs = [];                       // direcciones elegidas, guardadas en este navegador
   // Centro aproximado de cada región (x, y) para sesgar las sugerencias.
   var REGION_BIAS = {
     CL_AP: [-70.30, -18.48], CL_TA: [-69.80, -20.20], CL_AN: [-69.50, -23.60],
@@ -286,7 +291,7 @@
   /* ------------------------------------------------------------------ */
   /* Render: barra lateral                                              */
   /* ------------------------------------------------------------------ */
-  function shipItemHTML(s, i) {
+  function shipItemView(s, i, dupMap) {
     var v = validate(s);
     var st = statusFromValidation(v);
     var name = clean((s.nombre || '') + ' ' + (s.apellido || '')) || 'Envío sin datos';
@@ -301,13 +306,77 @@
       sub = parts.length ? parts.join(', ') : st.label;
     }
     var selected = s.id === state.selectedId;
+    var dups = dupMap && dupMap[i];
+    var hasDup = !!(dups && dups.length);
     var statusIcon = st.key === 'ready' ? icon('check') : st.key === 'invalid' ? icon('alertTriangle') : icon('dot');
-    return '<button type="button" class="ship-item' + (selected ? ' is-selected' : '') + '" data-id="' + esc(s.id) + '"' +
-      (selected ? ' aria-current="true"' : '') + ' title="' + esc(name + ' · ' + st.label) + '">' +
-      '<span class="ship-index">' + pad2(i + 1) + '</span>' +
-      '<span class="ship-info"><span class="ship-name">' + esc(name) + '</span><span class="ship-sub">' + esc(sub) + '</span></span>' +
-      '<span class="ship-status status-' + st.key + '">' + statusIcon + '</span>' +
+    var title = name + ' · ' + st.label + (hasDup ? ' · Posible duplicado' : '');
+    return {
+      selected: selected, hasDup: hasDup, name: name, sub: sub, title: title,
+      className: 'ship-item' + (selected ? ' is-selected' : '') + (hasDup ? ' has-dup' : ''),
+      indexText: pad2(i + 1),
+      statusClass: 'ship-status status-' + st.key,
+      statusIcon: statusIcon,
+      dupTitle: hasDup ? 'Posible duplicado: comparte ' + CORE.duplicateText(dups[0].fields) +
+        ' con el Envío #' + pad2(dups[0].index + 1) : ''
+    };
+  }
+
+  function shipItemHTML(s, i, dupMap) {
+    var d = shipItemView(s, i, dupMap);
+    return '<button type="button" class="' + d.className + '" data-id="' + esc(s.id) + '"' +
+      (d.selected ? ' aria-current="true"' : '') + ' title="' + esc(d.title) + '">' +
+      '<span class="ship-index">' + d.indexText + '</span>' +
+      '<span class="ship-info"><span class="ship-name">' + esc(d.name) + '</span><span class="ship-sub">' + esc(d.sub) + '</span></span>' +
+      (d.hasDup ? '<span class="ship-dup" title="' + esc(d.dupTitle) + '" aria-hidden="true">' + icon('alertTriangle') + '</span>' : '') +
+      '<span class="' + d.statusClass + '">' + d.statusIcon + '</span>' +
       '</button>';
+  }
+
+  // Actualiza un ítem existente sin reemplazar sus nodos internos (mantiene clics y foco).
+  function updateShipItemNode(el, d) {
+    if (el.className !== d.className) el.className = d.className;
+    if (el.title !== d.title) el.title = d.title;
+    if (d.selected) {
+      if (el.getAttribute('aria-current') !== 'true') el.setAttribute('aria-current', 'true');
+    } else if (el.hasAttribute('aria-current')) el.removeAttribute('aria-current');
+    var idxEl = el.querySelector('.ship-index');
+    if (idxEl && idxEl.textContent !== d.indexText) idxEl.textContent = d.indexText;
+    var nameEl = el.querySelector('.ship-name');
+    if (nameEl && nameEl.textContent !== d.name) nameEl.textContent = d.name;
+    var subEl = el.querySelector('.ship-sub');
+    if (subEl && subEl.textContent !== d.sub) subEl.textContent = d.sub;
+    var dupEl = el.querySelector('.ship-dup');
+    if (d.hasDup) {
+      if (!dupEl) {
+        dupEl = document.createElement('span');
+        dupEl.className = 'ship-dup';
+        dupEl.setAttribute('aria-hidden', 'true');
+        dupEl.innerHTML = icon('alertTriangle');
+        var statusBefore = el.querySelector('.ship-status');
+        el.insertBefore(dupEl, statusBefore);
+      }
+      if (dupEl.title !== d.dupTitle) dupEl.title = d.dupTitle;
+    } else if (dupEl && dupEl.parentNode) {
+      dupEl.parentNode.removeChild(dupEl);
+    }
+    var statusEl = el.querySelector('.ship-status');
+    if (statusEl) {
+      if (statusEl.className !== d.statusClass) statusEl.className = d.statusClass;
+      if (statusEl.innerHTML !== d.statusIcon) statusEl.innerHTML = d.statusIcon;
+    }
+  }
+
+  function buildDuplicateMap() {
+    var map = {};
+    var pairs = CORE.findDuplicatePairs(state.shipments);
+    for (var i = 0; i < pairs.length; i++) {
+      var p = pairs[i];
+      if (!map[p.a]) map[p.a] = [];
+      if (!map[p.b]) map[p.b] = [];
+      map[p.a].push({ index: p.b, fields: p.fields });
+      map[p.b].push({ index: p.a, fields: p.fields });
+    }
+    return map;
   }
 
   // Normaliza texto para buscar sin distinguir mayúsculas, tildes ni apóstrofos tipográficos.
@@ -321,8 +390,18 @@
     if (!q) return true;
     var reg = s.region ? REGION_BY_NAME.get(s.region) : null;
     var hay = [s.nombre, s.apellido, s.comuna, reg ? reg.short : '', s.region, s.calle, s.numero,
-      s.telefono, s.correo, s.descripcion, s.boleta, s.valor].join(' ');
-    return norm(hay).indexOf(q) !== -1;
+      s.dpto, s.referencia, s.telefono, s.correo, s.descripcion, s.boleta, s.valor,
+      CORE.formatMiles(digits(s.valor))].join(' ');
+    if (norm(hay).indexOf(q) !== -1) return true;
+    if (s.tamano) {
+      var t = norm(s.tamano);
+      if (q === t || q === 'tamano ' + t || q === 'talla ' + t) return true;
+    }
+    if (s.garantia) {
+      var g = norm(s.garantia);
+      if (q === g || q === 'garantia ' + g || q === (g === 'si' ? 'con garantia' : 'sin garantia')) return true;
+    }
+    return false;
   }
 
   function activeQuery() {
@@ -342,26 +421,53 @@
     if (input) input.value = '';
   }
 
-  function renderSidebar() {
+  function renderSidebar(opts) {
+    opts = opts || {};
     var list = $('#ship-list');
     if (!list) return;
     var prevScroll = list.scrollTop;
     var total = state.shipments.length;
     var q = activeQuery();
     var shown = 0;
-    var html = state.shipments.map(function (s, i) {
-      if (q && !shipMatchesQuery(s, q)) return '';
+    var dupMap = buildDuplicateMap();
+    var existing = {};
+    $$('.ship-item', list).forEach(function (el) { existing[el.getAttribute('data-id')] = el; });
+    var desired = [];
+    state.shipments.forEach(function (s, i) {
+      if (q && !shipMatchesQuery(s, q)) return;
       shown++;
-      return shipItemHTML(s, i);
-    }).join('');
+      var view = shipItemView(s, i, dupMap);
+      var node = existing[s.id];
+      if (!node) {
+        var tmp = document.createElement('div');
+        tmp.innerHTML = shipItemHTML(s, i, dupMap);
+        node = tmp.firstElementChild;
+      } else {
+        updateShipItemNode(node, view);
+      }
+      desired.push(node);
+    });
     if (!shown) {
-      html = q
-        ? '<div class="ship-empty"><span>Sin resultados para “' + esc(clean(state.query)) + '”.</span>' +
-          '<button type="button" class="btn btn-ghost btn-sm" data-action="clear-search">Limpiar búsqueda</button></div>'
-        : '<div class="ship-empty"><span>No hay envíos en el borrador.</span></div>';
+      var emptyHtml = q
+        ? '<span>Sin resultados para “' + esc(clean(state.query)) + '”.</span>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="clear-search">Limpiar búsqueda</button>'
+        : '<span>No hay envíos en el borrador.</span>';
+      var emptyEl = list.querySelector('.ship-empty');
+      if (!emptyEl) {
+        var wrap = document.createElement('div');
+        wrap.innerHTML = '<div class="ship-empty">' + emptyHtml + '</div>';
+        emptyEl = wrap.firstElementChild;
+      } else if (emptyEl.innerHTML !== emptyHtml) {
+        emptyEl.innerHTML = emptyHtml;
+      }
+      desired.push(emptyEl);
     }
-    list.innerHTML = html;
-    list.scrollTop = q ? 0 : prevScroll;
+    for (var k = 0; k < desired.length; k++) {
+      var child = list.children[k] || null;
+      if (child !== desired[k]) list.insertBefore(desired[k], child);
+    }
+    while (list.children.length > desired.length) list.removeChild(list.lastElementChild);
+    list.scrollTop = opts.preserveScroll ? prevScroll : (q ? 0 : prevScroll);
 
     var searchWrap = $('#ship-search-wrap');
     if (searchWrap) searchWrap.hidden = total < 2 && !q;
@@ -380,22 +486,9 @@
     }
   }
 
-  function refreshSidebarItem(id) {
-    var idx = -1;
-    for (var i = 0; i < state.shipments.length; i++) {
-      if (state.shipments[i].id === id) { idx = i; break; }
-    }
-    var el = document.querySelector('.ship-item[data-id="' + id + '"]');
-    if (idx < 0 || !el) return;
-    // Se actualiza en el lugar (no se reemplaza el <button>) para no perder clics
-    var tmp = document.createElement('div');
-    tmp.innerHTML = shipItemHTML(state.shipments[idx], idx);
-    var fresh = tmp.firstElementChild;
-    el.className = fresh.className;
-    el.title = fresh.title;
-    if (fresh.hasAttribute('aria-current')) el.setAttribute('aria-current', 'true');
-    else el.removeAttribute('aria-current');
-    el.innerHTML = fresh.innerHTML;
+  // Tras editar un envío se refresca la lista completa (estado, duplicados y filtro de búsqueda).
+  function refreshSidebarItem() {
+    renderSidebar({ preserveScroll: true });
   }
 
   function scrollSelectedIntoView() {
@@ -630,7 +723,8 @@
         name: 'valor', span: 2, label: 'Valor del contenido', required: true,
         control: '<div class="input-affix"><span class="affix" aria-hidden="true">$</span>' +
           inputHTML({ name: 'valor', value: valorFormatted, placeholder: '0', inputmode: 'numeric', maxlength: 10, required: true, extraClass: '' }) + '</div>',
-        hint: 'Monto en pesos, sin decimales.'
+        hint: 'Monto en pesos, sin decimales.',
+        warn: true
       }) +
       wrapField({
         name: 'boleta', span: 2, label: 'N° Boleta / Factura', optional: true,
@@ -716,6 +810,19 @@
     wrap.classList.toggle('has-warn', show);
   }
 
+  function updateValorWarning(s, v) {
+    var wrap = document.querySelector('#editor [data-wrap="valor"]');
+    if (!wrap) return;
+    var el = wrap.querySelector('[data-warn-for="valor"]');
+    v = v || validate(s);
+    var show = !!v.warnings.cobertura;
+    if (el) {
+      el.textContent = show ? v.warnings.cobertura : '';
+      el.hidden = !show;
+    }
+    wrap.classList.toggle('has-warn', show);
+  }
+
   function updateComunaHint(s) {
     var hint = document.querySelector('#editor [data-comuna-hint]');
     if (!hint) return;
@@ -767,6 +874,7 @@
     CORE.FIELD_ORDER.forEach(function (f) { updateFieldUI(s, f, v); });
     updateGarantiaHint(s);
     updateBoletaWarning(s, v);
+    updateValorWarning(s, v);
     updateComunaHint(s);
     updateEditorStatus(s, v);
     updateDuplicateWarning(s);
@@ -794,6 +902,118 @@
       list: wrap.querySelector('#addr-suggest-list'),
       msg: wrap.querySelector('[data-addr-msg]')
     };
+  }
+
+  /* --- Direcciones recientes guardadas en este navegador (respaldo sin conexión) --- */
+  function loadRecentAddresses() {
+    try {
+      var raw = localStorage.getItem(RECENT_ADDR_KEY);
+      if (!raw) return [];
+      var list = JSON.parse(raw);
+      if (!Array.isArray(list)) return [];
+      var out = [];
+      for (var i = 0; i < list.length && out.length < RECENT_ADDR_MAX; i++) {
+        var it = list[i];
+        if (!it || typeof it !== 'object') continue;
+        var region = it.region && REGION_BY_NAME.has(it.region) ? it.region : '';
+        var reg = region ? REGION_BY_NAME.get(region) : null;
+        var comuna = reg && it.comuna && reg.comunas.indexOf(it.comuna) !== -1 ? it.comuna : '';
+        var calle = clean(it.calle).slice(0, 120);
+        var numero = clean(it.numero).slice(0, 20);
+        var text = clean(it.text).slice(0, 240);
+        if (!text && !calle) continue;
+        out.push({
+          text: text || (calle + (numero ? ' ' + numero : '')),
+          region: region,
+          comuna: comuna,
+          calle: calle,
+          numero: numero
+        });
+      }
+      return out;
+    } catch (err) { return []; }
+  }
+
+  function persistRecentAddresses() {
+    try { localStorage.setItem(RECENT_ADDR_KEY, JSON.stringify(recentAddrs)); } catch (err) { /* sin almacenamiento */ }
+  }
+
+  function recentAddressKey(r) {
+    return [r.region, r.comuna, r.calle, r.numero].map(function (x) { return norm(clean(x)); }).join('|');
+  }
+
+  function rememberRecentAddress(text, data) {
+    data = data || {};
+    var region = data.region && REGION_BY_NAME.has(data.region) ? data.region : '';
+    var reg = region ? REGION_BY_NAME.get(region) : null;
+    var comuna = reg && data.comuna && reg.comunas.indexOf(data.comuna) !== -1 ? data.comuna : '';
+    var entry = {
+      text: clean(text).slice(0, 240),
+      region: region,
+      comuna: comuna,
+      calle: clean(data.calle).slice(0, 120),
+      numero: clean(data.numero).slice(0, 20)
+    };
+    if (!entry.text && !entry.calle) return;
+    var textKey = norm(entry.text);
+    var addrKey = entry.calle ? recentAddressKey(entry) : '';
+    recentAddrs = recentAddrs.filter(function (r) {
+      if (textKey && norm(r.text) === textKey) return false;
+      if (addrKey && recentAddressKey(r) === addrKey) return false;
+      return true;
+    });
+    recentAddrs.unshift(entry);
+    if (recentAddrs.length > RECENT_ADDR_MAX) recentAddrs.length = RECENT_ADDR_MAX;
+    persistRecentAddresses();
+  }
+
+  function updateRecentAddress(text, data) {
+    if (!text || !data) return;
+    var textKey = norm(clean(text));
+    for (var i = 0; i < recentAddrs.length; i++) {
+      var r = recentAddrs[i];
+      if (norm(r.text) !== textKey) continue;
+      var changed = false;
+      var region = data.region && REGION_BY_NAME.has(data.region) ? data.region : r.region;
+      var reg = region ? REGION_BY_NAME.get(region) : null;
+      var comuna = reg && data.comuna && reg.comunas.indexOf(data.comuna) !== -1 ? data.comuna
+        : (region === r.region ? r.comuna : '');
+      var calle = clean(data.calle) || r.calle;
+      var numero = clean(data.numero) || r.numero;
+      if (region !== r.region) { r.region = region; changed = true; }
+      if (comuna !== r.comuna) { r.comuna = comuna; changed = true; }
+      if (calle !== r.calle) { r.calle = calle; changed = true; }
+      if (numero !== r.numero) { r.numero = numero; changed = true; }
+      if (changed) persistRecentAddresses();
+      return;
+    }
+  }
+
+  function recentAddressItem(r) {
+    return {
+      text: r.text,
+      recent: true,
+      data: { region: r.region, comuna: r.comuna, calle: r.calle, numero: r.numero }
+    };
+  }
+
+  function matchingRecentAddresses(rawQuery) {
+    var q = norm(clean(rawQuery));
+    if (q.length < ADDR_MIN_CHARS) return [];
+    var out = [];
+    for (var i = 0; i < recentAddrs.length && out.length < RECENT_MATCH_MAX; i++) {
+      var r = recentAddrs[i];
+      var hay = [r.text, r.region, r.comuna, r.calle, r.numero].join(' ');
+      if (norm(hay).indexOf(q) !== -1) out.push(recentAddressItem(r));
+    }
+    return out;
+  }
+
+  function showRecentAddresses(rawQuery, note) {
+    var items = matchingRecentAddresses(rawQuery);
+    if (!items.length) return false;
+    renderAddressItems(items, { message: note });
+    return true;
   }
 
   function cancelAddressFetch() {
@@ -828,14 +1048,18 @@
     d.input.removeAttribute('aria-activedescendant');
   }
 
-  // Cierre completo: también descarta la consulta de detalle en curso (al cambiar de envío).
-  function resetAddressSuggest() {
-    closeAddressSuggest();
+  function cancelAddressResolve() {
     addr.resolveSeq++;
     if (addr.resolveCtrl) {
       try { addr.resolveCtrl.abort(); } catch (err) { /* nada */ }
       addr.resolveCtrl = null;
     }
+  }
+
+  // Cierre completo: también descarta la consulta de detalle en curso (al cambiar de envío).
+  function resetAddressSuggest() {
+    closeAddressSuggest();
+    cancelAddressResolve();
   }
 
   function showAddressMessage(kind, text) {
@@ -856,7 +1080,8 @@
     }
   }
 
-  function renderAddressItems(items) {
+  function renderAddressItems(items, opts) {
+    opts = opts || {};
     var d = addrDom();
     if (!d || !d.box) return;
     addr.open = true;
@@ -865,8 +1090,15 @@
     d.box.hidden = false;
     d.input.setAttribute('aria-expanded', 'true');
     if (d.msg) {
-      d.msg.hidden = true;
-      d.msg.innerHTML = '';
+      if (opts.message) {
+        d.msg.className = 'addr-msg addr-msg-info';
+        d.msg.innerHTML = '<span>' + esc(opts.message) + '</span>';
+        d.msg.hidden = false;
+      } else {
+        d.msg.hidden = true;
+        d.msg.innerHTML = '';
+        d.msg.className = 'addr-msg';
+      }
     }
     if (d.list) {
       d.list.innerHTML = items.map(function (item, idx) {
@@ -874,10 +1106,11 @@
         var main = parts.shift() || item.text;
         if (parts.length && /^(chl|chile)$/i.test(parts[parts.length - 1])) parts.pop();
         var sub = parts.join(', ');
-        return '<div class="addr-option' + (idx === 0 ? ' is-active' : '') + '" id="addr-opt-' + idx +
+        return '<div class="addr-option' + (idx === 0 ? ' is-active' : '') + (item.recent ? ' is-recent' : '') + '" id="addr-opt-' + idx +
           '" role="option" aria-selected="' + (idx === 0 ? 'true' : 'false') + '" data-addr-idx="' + idx + '">' +
-          icon('mapPin') +
-          '<span class="addr-opt-text"><span class="addr-opt-main">' + esc(main) + '</span>' +
+          icon(item.recent ? 'clock' : 'mapPin') +
+          '<span class="addr-opt-text"><span class="addr-opt-title"><span class="addr-opt-main">' + esc(main) + '</span>' +
+          (item.recent ? '<span class="addr-opt-tag">Reciente</span>' : '') + '</span>' +
           (sub ? '<span class="addr-opt-sub">' + esc(sub) + '</span>' : '') + '</span></div>';
       }).join('');
     }
@@ -936,7 +1169,9 @@
         if (!d || state.selectedId !== s.id || !liveEditorShipment(d.input)) return;
         if (clean(d.input.value).toLowerCase() !== queryKey) return;
         if (cached.items.length) renderAddressItems(cached.items);
-        else showAddressMessage('empty', 'Sin coincidencias. Puedes escribir la dirección manualmente.');
+        else if (!showRecentAddresses(raw, 'Sin coincidencias en línea. Mostrando direcciones recientes guardadas en este navegador.')) {
+          showAddressMessage('empty', 'Sin coincidencias. Puedes escribir la dirección manualmente.');
+        }
       }, 80);
       return;
     }
@@ -991,7 +1226,9 @@
         if (!cur || state.selectedId !== shipId || !liveEditorShipment(cur.input)) return;
         if (clean(cur.input.value).toLowerCase() !== rawQuery.toLowerCase()) return;
         if (items.length) renderAddressItems(items);
-        else showAddressMessage('empty', 'Sin coincidencias. Puedes escribir la dirección manualmente.');
+        else if (!showRecentAddresses(rawQuery, 'Sin coincidencias en línea. Mostrando direcciones recientes guardadas en este navegador.')) {
+          showAddressMessage('empty', 'Sin coincidencias. Puedes escribir la dirección manualmente.');
+        }
       })
       .catch(function (err) {
         clearTimeout(timeoutId);
@@ -1000,7 +1237,9 @@
         if (addr.ctrl === ctrl) addr.ctrl = null;
         var cur = addrDom();
         if (!cur || state.selectedId !== shipId || !liveEditorShipment(cur.input)) return;
-        showAddressMessage('error', 'No se pudieron obtener sugerencias. Revisa tu conexión o completa región y comuna manualmente.');
+        if (!showRecentAddresses(rawQuery, 'Sin conexión. Mostrando direcciones recientes guardadas en este navegador.')) {
+          showAddressMessage('error', 'No se pudieron obtener sugerencias. Revisa tu conexión o completa región y comuna manualmente.');
+        }
       });
   }
 
@@ -1098,7 +1337,7 @@
     return snap;
   }
 
-  function finishAddressResolve(shipId, data, snapshot, parsed) {
+  function finishAddressResolve(shipId, data, snapshot, parsed, itemText) {
     var s = findShipmentById(shipId);
     if (!s || state.selectedId !== shipId) return;
     // Si el usuario ya cambió la calle, el detalle que llega tarde pertenece a
@@ -1106,6 +1345,7 @@
     if (!snapshot || clean(s.calle) !== snapshot.calle) return;
     var beforeRegion = s.region, beforeComuna = s.comuna;
     var result = applyAddressData(s, data, snapshot, { initial: false });
+    if (itemText) updateRecentAddress(itemText, result);
     var gained = (result.region && result.region !== beforeRegion) || (result.comuna && result.comuna !== beforeComuna);
     if (gained && result.region && result.comuna) {
       var reg = REGION_BY_NAME.get(result.region);
@@ -1117,7 +1357,7 @@
 
   function resolveAddressCandidate(shipId, item, snapshot, parsed) {
     if (!item || !item.magicKey) {
-      if (parsed && (!parsed.region || !parsed.comuna)) finishAddressResolve(shipId, parsed || {}, snapshot, parsed || {});
+      if (parsed && (!parsed.region || !parsed.comuna)) finishAddressResolve(shipId, parsed || {}, snapshot, parsed || {}, item && item.text);
       return;
     }
     var seq = ++addr.resolveSeq;
@@ -1129,7 +1369,7 @@
     if (cached) {
       setTimeout(function () {
         if (seq !== addr.resolveSeq) return;
-        finishAddressResolve(shipId, cached, snapshot, parsed);
+        finishAddressResolve(shipId, cached, snapshot, parsed, item.text);
       }, 0);
       return;
     }
@@ -1159,7 +1399,7 @@
         var resolved = CORE.resolveArcGisAddress(cand.attributes, item.text, DATA.regiones);
         addr.resolveCache[item.magicKey] = resolved;
         if (addr.resolveCtrl === ctrl) addr.resolveCtrl = null;
-        finishAddressResolve(shipId, resolved, snapshot, parsed);
+        finishAddressResolve(shipId, resolved, snapshot, parsed, item.text);
       })
       .catch(function (err) {
         clearTimeout(timeoutId);
@@ -1174,10 +1414,23 @@
 
   function chooseAddressSuggestion(s, item) {
     if (!s || !item || !item.text) return;
-    var parsed = CORE.parseArcGisSuggestion(item.text, DATA.regiones);
     var shipId = s.id;
     closeAddressSuggest();
+    if (item.recent && item.data) {
+      cancelAddressResolve();
+      var snapRecent = applyAddressData(s, item.data, null, { initial: true });
+      var regRecent = snapRecent.region ? REGION_BY_NAME.get(snapRecent.region) : null;
+      if (regRecent && snapRecent.comuna) {
+        showToast('Dirección reciente aplicada: ' + snapRecent.comuna + ' (' + regRecent.short + ').', { type: 'success', duration: 2600 });
+      } else {
+        showAddressResultToast(snapRecent);
+      }
+      focusField(clean(s.numero) ? 'dpto' : 'numero');
+      return;
+    }
+    var parsed = CORE.parseArcGisSuggestion(item.text, DATA.regiones);
     var snap = applyAddressData(s, parsed, null, { initial: true });
+    rememberRecentAddress(item.text, snap);
     showAddressResultToast(snap);
     focusField(clean(s.numero) ? 'dpto' : 'numero');
     resolveAddressCandidate(shipId, item, snap, parsed);
@@ -1308,6 +1561,23 @@
     scrollSelectedIntoView();
   }
 
+  function isNarrowLayout() {
+    if (window.matchMedia) return window.matchMedia('(max-width: 960px)').matches;
+    return (window.innerWidth || 0) <= 960;
+  }
+
+  // En pantallas estrechas la lista queda sobre el formulario: al tocar un envío
+  // se lleva el foco y la vista al editor para seguir llenando sin buscar hacia abajo.
+  function focusEditorFromList() {
+    var editor = $('#editor');
+    if (!editor) return;
+    try { editor.focus({ preventScroll: true }); } catch (err) { editor.focus(); }
+    if (editor.scrollIntoView) {
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      editor.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });
+    }
+  }
+
   function onShipmentEdited(s, field) {
     // Recordar último tamaño/garantía para los próximos envíos nuevos.
     if (field === 'tamano' && TAMANO_VALUES.indexOf(s.tamano) !== -1) state.prefs.tamano = s.tamano;
@@ -1322,6 +1592,7 @@
       updateBoletaWarning(s, v);
     }
     updateEditorStatus(s, v);
+    updateValorWarning(s, v);
     updateDuplicateWarning(s);
     refreshSidebarItem(s.id);
     refreshStats();
@@ -1541,7 +1812,50 @@
       openExportErrorsModal(invalid, ready, emptyList);
       return;
     }
-    exportShipments(ready.map(function (r) { return r.s; }), emptyList.length);
+    requestExport(ready.map(function (r) { return r.s; }), emptyList.length);
+  }
+
+  // Antes de exportar revisa si hay envíos que comparten teléfono o correo.
+  function requestExport(list, omittedCount) {
+    var pairs = CORE.findDuplicatePairs(list);
+    if (pairs.length) {
+      openDuplicateExportModal(list, pairs, omittedCount || 0);
+      return;
+    }
+    exportShipments(list, omittedCount);
+  }
+
+  function openDuplicateExportModal(list, pairs, omittedCount) {
+    var items = pairs.map(function (p) {
+      var a = list[p.a], b = list[p.b];
+      var ia = state.shipments.indexOf(a), ib = state.shipments.indexOf(b);
+      var na = clean((a.nombre || '') + ' ' + (a.apellido || '')) || 'Sin nombre';
+      var nb = clean((b.nombre || '') + ' ' + (b.apellido || '')) || 'Sin nombre';
+      return '<div class="err-item">' +
+        '<span class="err-num">' + pad2(ia + 1) + '</span>' +
+        '<div class="err-info"><p class="err-name">Envío #' + pad2(ia + 1) + ' · ' + esc(na) + '</p>' +
+        '<p class="err-msgs">Comparte ' + esc(CORE.duplicateText(p.fields)) + ' con el Envío #' + pad2(ib + 1) + ' · ' + esc(nb) + '</p></div>' +
+        '</div>';
+    }).join('');
+    var title = pairs.length === 1 ? 'Hay un posible duplicado' : 'Hay ' + pairs.length + ' posibles duplicados';
+    var html = '<div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="modal-title">' +
+      '<div class="modal-head"><div class="modal-icon tone-amber">' + icon('alertTriangle') + '</div>' +
+      '<div class="modal-heading"><h2 class="modal-title" id="modal-title">' + title + '</h2>' +
+      '<p class="modal-text">Estos envíos comparten teléfono o correo. Revisa si son destinatarios distintos antes de exportar la planilla.</p></div></div>' +
+      '<div class="modal-body">' +
+      '<div class="err-list">' + items + '</div>' +
+      '<p class="modal-note warn">' + icon('info') + '<span>Si son envíos distintos para el mismo destinatario, puedes exportar de todos modos.</span></p>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+      '<button type="button" class="btn btn-ghost" data-modal-close data-autofocus><span>Volver a revisar</span></button>' +
+      '<button type="button" class="btn btn-primary" id="modal-export-dup">' + icon('download') + '<span>Exportar de todos modos</span></button>' +
+      '</div></div>';
+    openModal(html);
+    modalRoot.querySelector('[data-modal-close]').addEventListener('click', closeModal);
+    modalRoot.querySelector('#modal-export-dup').addEventListener('click', function () {
+      closeModal();
+      exportShipments(list, omittedCount);
+    });
   }
 
   /* ------------------------------------------------------------------ */
@@ -1690,7 +2004,7 @@
       exp.addEventListener('click', function () {
         var omitted = invalid.length + emptyList.length;
         closeModal();
-        exportShipments(ready.map(function (r) { return r.s; }), omitted);
+        requestExport(ready.map(function (r) { return r.s; }), omitted);
       });
     }
   }
@@ -1954,6 +2268,7 @@
     updateFieldUI(s, field, v);
     if (field === 'boleta') updateBoletaWarning(s, v);
     updateEditorStatus(s, v);
+    updateValorWarning(s, v);
     updateDuplicateWarning(s);
     refreshSidebarItem(s.id);
     refreshStats();
@@ -2047,8 +2362,8 @@
     if (!item) return;
     var id = item.getAttribute('data-id');
     selectShipment(id);
-    // Mantiene el foco en la lista para poder seguir navegando con flechas.
-    focusSelectedShipItem();
+    if (isNarrowLayout()) focusEditorFromList();
+    else focusSelectedShipItem();
   }
 
   function onShipListKeydown(e) {
@@ -2236,6 +2551,7 @@
 
   function init() {
     var restored = loadState();
+    recentAddrs = loadRecentAddresses();
     var subtitle = $('#app-subtitle');
     if (subtitle) {
       subtitle.textContent = 'Prepago · Plantilla Bluexpress v' + DATA.version + ' · Entrega a domicilio';

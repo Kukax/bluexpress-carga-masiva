@@ -367,6 +367,9 @@
     if (!empty && s.garantia === 'Sí' && !clean(s.boleta)) {
       warnings.boleta = 'Con garantía, indica el N° de boleta o factura.';
     }
+    if (!empty && s.garantia === 'No' && valDigits && parseInt(valDigits, 10) > 85000) {
+      warnings.cobertura = 'Sin garantía la cobertura es hasta $85.000. Considera activar la garantía.';
+    }
 
     return {
       errors: errors,
