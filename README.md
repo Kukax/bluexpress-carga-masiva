@@ -20,8 +20,9 @@ listo para subir a Bluexpress.
 > El borrador se guarda automáticamente en este navegador (almacenamiento local). La aplicación
 > funciona sin Internet: lo único que se consulta en línea son las **sugerencias de dirección**
 > mientras escribes la calle (ver más abajo). El resto de los datos —nombre, teléfono, correo,
-> valores, etc.— nunca sale de tu computador. Las últimas direcciones que elijas de las
-> sugerencias también se recuerdan solo en este navegador para reutilizarlas sin conexión.
+> valores, etc.— nunca sale de tu computador. Los correos escritos antes y las últimas direcciones
+> que elijas de las sugerencias también se recuerdan solo en este navegador para reutilizarlos
+> (el autocompletado de correo funciona sin conexión).
 
 ## Obtener una copia (primera vez)
 
@@ -65,7 +66,8 @@ Detalles:
 - **Preferencias recordadas**: los envíos nuevos heredan el último **tamaño** y **garantía** que
   elegiste (no así nombre, contacto ni dirección). Se guardan junto con el borrador.
 - **Destinatario**: nombre, apellido, teléfono (se normaliza solo: `912345678` → `56912345678`,
-  acepta `56999999999`, `99999999`, `+56 9 ...`, `0056 9 ...`) y correo.
+  acepta `56999999999`, `99999999`, `+56 9 ...`, `0056 9 ...`) y correo con **autocompletado de
+  correos escritos antes** (ver más abajo).
 - **Dirección de entrega**:
   - Tipo de entrega fijo en **Domicilio** (único valor de la plantilla).
   - **Región** (16 regiones oficiales ordenadas de norte a sur) y **Comuna** filtrada según la
@@ -104,6 +106,19 @@ Detalles:
   (mantiene el borrador) o **Empezar nueva carga** (limpia el borrador para comenzar otro lote,
   con opción de **Deshacer**).
 
+### Autocompletado de correo (solo en este navegador)
+
+- Mientras escribes en **Correo electrónico** (desde 1 carácter) se sugieren correos escritos antes
+  en este navegador: los del borrador actual y un historial local de hasta 12 correos válidos, en
+  orden de uso reciente. La coincidencia no distingue mayúsculas y busca al inicio o dentro del
+  correo; se muestran hasta 6 sugerencias (primero las que empiezan con lo escrito).
+- El historial se guarda en una clave aparte del borrador (`bx_carga_masiva_correos_recientes_v1`)
+  al salir del campo o elegir una sugerencia, y **no se borra** al usar **Limpiar** (se puede borrar
+  limpiando los datos del sitio en el navegador). No se envía ningún dato por Internet.
+- Se puede elegir con `↑`/`↓` + `Enter`, clic o toque, o cerrar con `Esc`/`Tab`. Con la lista
+  cerrada, `Enter` sigue pasando al siguiente campo y si lo escrito ya coincide exacto con un
+  correo no se muestra la lista. Si prefieres otro correo, simplemente escríbelo a mano.
+
 ### Sugerencias de dirección (en línea y recientes sin conexión)
 
 - Se consultan a **ArcGIS World Geocoding** de Esri (`geocode.arcgis.com`) mientras escribes en
@@ -133,6 +148,9 @@ Detalles:
 | Atajo | Dónde | Acción |
 |---|---|---|
 | `Enter` | Campo de texto del formulario | Pasa al siguiente campo (en selectores y radios se mantiene el comportamiento normal) |
+| `Enter` | Correo con sugerencias abiertas | Elige el correo activo y cierra la lista |
+| `↑` / `↓` | Correo con sugerencias | Recorre los correos anteriores (con la lista cerrada y texto escrito, `↓` la abre) |
+| `Esc` | Correo con sugerencias | Cierra la lista sin cambiar lo escrito |
 | `Enter` | Calle con sugerencias abiertas | Elige la sugerencia activa y completa región/comuna; con la lista cerrada, pasa al siguiente campo |
 | `↑` / `↓` | Calle con sugerencias | Recorre las sugerencias (con la lista cerrada y 3+ caracteres, `↓` la abre) |
 | `Esc` | Calle con sugerencias | Cierra la lista sin borrar lo escrito |
@@ -199,6 +217,7 @@ tools/test_ui.mjs               Prueba de interfaz en Chrome (requiere playwrigh
 tools/test_ui_qol.mjs           Prueba de atajos, búsqueda, duplicados y preferencias
 tools/test_ui_qol_fixes.mjs     Prueba de duplicados globales, búsqueda, cobertura, móvil y recientes
 tools/test_ui_autocomplete.mjs  Prueba de sugerencias de dirección con respuestas simuladas
+tools/test_ui_email_autocomplete.mjs  Prueba de autocompletado de correo (historial, teclado, táctil)
 ```
 
 ## Pruebas
@@ -220,6 +239,7 @@ node tools/test_ui.mjs
 node tools/test_ui_qol.mjs
 node tools/test_ui_qol_fixes.mjs
 node tools/test_ui_autocomplete.mjs
+node tools/test_ui_email_autocomplete.mjs
 ```
 
 Variables opcionales: `CHROME_PATH` (ruta a `chrome.exe` si no está en la ubicación habitual) y

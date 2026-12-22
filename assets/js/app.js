@@ -26,6 +26,9 @@
   var MAX_ENVIOS = DATA.maxEnvios;
   var STORAGE_KEY = 'bx_carga_masiva_borrador_v1';
   var RECENT_ADDR_KEY = 'bx_carga_masiva_direcciones_recientes_v1';
+  var RECENT_EMAIL_KEY = 'bx_carga_masiva_correos_recientes_v1';
+  var RECENT_EMAIL_MAX = 12;
+  var EMAIL_MATCH_MAX = 6;
   var PHONE_HINT_DEFAULT = 'Acepta 56999999999 o 99999999 (8 dígitos).';
 
   var REGION_BY_NAME = new Map(DATA.regiones.map(function (r) { return [r.name, r]; }));
@@ -99,6 +102,7 @@
   var RECENT_ADDR_MAX = 8;
   var RECENT_MATCH_MAX = 3;
   var recentAddrs = [];                       // direcciones elegidas, guardadas en este navegador
+  var recentEmails = [];                      // correos escritos antes, guardados en este navegador
   // Centro aproximado de cada región (x, y) para sesgar las sugerencias.
   var REGION_BIAS = {
     CL_AP: [-70.30, -18.48], CL_TA: [-69.80, -20.20], CL_AN: [-69.50, -23.60],
@@ -121,6 +125,13 @@
     active: -1,
     cache: {},          // sugerencias por consulta + sesgo
     resolveCache: {}    // candidato resuelto por magicKey
+  };
+  var emailBox = {
+    open: false,
+    shipId: null,
+    query: '',
+    items: [],
+    active: -1
   };
 
   function makeId() {
@@ -582,6 +593,13 @@
       '</div>';
   }
 
+  function emailSuggestHTML() {
+    return '<div class="addr-suggest email-suggest" id="email-suggest" data-email-suggest hidden>' +
+      '<div class="addr-options" id="email-suggest-list" role="listbox" aria-label="Correos escritos anteriormente"></div>' +
+      '<div class="addr-attrib">Correos anteriores guardados solo en este navegador</div>' +
+      '</div>';
+  }
+
   function emptyStateHTML() {
     return '<div class="empty-state">' +
       '<div class="empty-illustration">' + icon('package') + '</div>' +
@@ -631,7 +649,11 @@
       }) +
       wrapField({
         name: 'correo', span: 3, label: 'Correo electrónico', required: true, validMark: true,
-        control: inputHTML({ name: 'correo', value: s.correo, placeholder: 'Ej: nombre@correo.com', type: 'email', inputmode: 'email', maxlength: 120, required: true, spellcheck: false }),
+        control: '<div class="addr-control email-control">' + inputHTML({
+          name: 'correo', value: s.correo, placeholder: 'Ej: nombre@correo.com', type: 'email', inputmode: 'email',
+          maxlength: 120, required: true, spellcheck: false,
+          extraAttrs: 'role="combobox" aria-autocomplete="list" aria-expanded="false" aria-haspopup="listbox" aria-controls="email-suggest-list" data-email-input'
+        }) + emailSuggestHTML() + '</div>',
       }) +
       '</div></section>';
 
@@ -1444,6 +1466,172 @@
     chooseAddressSuggestion(s, item);
   }
 
+  /* ------------------------------------------------------------------ */
+  /* Correos anteriores (autocompletado local)                          */
+  /* ------------------------------------------------------------------ */
+  function emailDom() {
+    var input = $('#f-correo');
+    if (!input) return null;
+    var wrap = input.closest('[data-wrap="correo"]');
+    if (!wrap) return null;
+    return {
+      input: input,
+      wrap: wrap,
+      box: wrap.querySelector('[data-email-suggest]'),
+      list: wrap.querySelector('#email-suggest-list')
+    };
+  }
+
+  function loadRecentEmails() {
+    try {
+      var raw = localStorage.getItem(RECENT_EMAIL_KEY);
+      if (!raw) return [];
+      var list = JSON.parse(raw);
+      if (!Array.isArray(list)) return [];
+      var out = [];
+      var seen = {};
+      for (var i = 0; i < list.length && out.length < RECENT_EMAIL_MAX; i++) {
+        var mail = clean(list[i]).replace(/\s+/g, '').slice(0, 120);
+        if (!mail || !CORE.isValidEmail(mail)) continue;
+        var key = mail.toLowerCase();
+        if (seen[key]) continue;
+        seen[key] = true;
+        out.push(mail);
+      }
+      return out;
+    } catch (err) { return []; }
+  }
+
+  function persistRecentEmails() {
+    try { localStorage.setItem(RECENT_EMAIL_KEY, JSON.stringify(recentEmails)); } catch (err) { /* sin almacenamiento */ }
+  }
+
+  function rememberRecentEmail(raw) {
+    var mail = clean(raw).replace(/\s+/g, '').slice(0, 120);
+    if (!mail || !CORE.isValidEmail(mail)) return;
+    var key = mail.toLowerCase();
+    recentEmails = recentEmails.filter(function (m) { return m.toLowerCase() !== key; });
+    recentEmails.unshift(mail);
+    if (recentEmails.length > RECENT_EMAIL_MAX) recentEmails.length = RECENT_EMAIL_MAX;
+    persistRecentEmails();
+  }
+
+  function allEmailCandidates() {
+    var out = [];
+    var seen = {};
+    function add(raw) {
+      var mail = clean(raw).replace(/\s+/g, '').slice(0, 120);
+      if (!mail || !CORE.isValidEmail(mail)) return;
+      var key = mail.toLowerCase();
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push(mail);
+    }
+    recentEmails.forEach(add);
+    for (var i = state.shipments.length - 1; i >= 0; i--) add(state.shipments[i].correo);
+    return out;
+  }
+
+  function matchingEmailSuggestions(rawQuery) {
+    var query = clean(rawQuery).replace(/\s+/g, '');
+    if (!query) return [];
+    var q = query.toLowerCase();
+    var prefix = [];
+    var rest = [];
+    allEmailCandidates().forEach(function (mail) {
+      var key = mail.toLowerCase();
+      if (key === q) return;
+      var pos = key.indexOf(q);
+      if (pos === -1) return;
+      if (pos === 0) prefix.push(mail);
+      else rest.push(mail);
+    });
+    return prefix.concat(rest).slice(0, EMAIL_MATCH_MAX);
+  }
+
+  function closeEmailSuggest() {
+    emailBox.open = false;
+    emailBox.shipId = null;
+    emailBox.query = '';
+    emailBox.items = [];
+    emailBox.active = -1;
+    var d = emailDom();
+    if (!d) return;
+    if (d.box) d.box.hidden = true;
+    if (d.list) d.list.innerHTML = '';
+    d.input.setAttribute('aria-expanded', 'false');
+    d.input.removeAttribute('aria-activedescendant');
+  }
+
+  function renderEmailItems(items) {
+    var d = emailDom();
+    if (!d || !d.box) return;
+    emailBox.open = true;
+    emailBox.items = items;
+    emailBox.active = items.length ? 0 : -1;
+    d.box.hidden = false;
+    d.input.setAttribute('aria-expanded', 'true');
+    if (d.list) {
+      d.list.innerHTML = items.map(function (mail, idx) {
+        return '<div class="addr-option email-option' + (idx === 0 ? ' is-active' : '') + '" id="email-opt-' + idx +
+          '" role="option" aria-selected="' + (idx === 0 ? 'true' : 'false') + '" data-email-idx="' + idx + '">' +
+          icon('clock') +
+          '<span class="addr-opt-text"><span class="addr-opt-title"><span class="addr-opt-main">' + esc(mail) + '</span></span></span></div>';
+      }).join('');
+    }
+    if (emailBox.active >= 0) d.input.setAttribute('aria-activedescendant', 'email-opt-' + emailBox.active);
+    else d.input.removeAttribute('aria-activedescendant');
+  }
+
+  function setActiveEmail(idx) {
+    if (!emailBox.items.length) return;
+    idx = ((idx % emailBox.items.length) + emailBox.items.length) % emailBox.items.length;
+    emailBox.active = idx;
+    var d = emailDom();
+    if (!d) return;
+    $$('.email-option', d.list).forEach(function (el) {
+      var on = Number(el.getAttribute('data-email-idx')) === idx;
+      el.classList.toggle('is-active', on);
+      el.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    var activeEl = d.list.querySelector('#email-opt-' + idx);
+    if (activeEl && activeEl.scrollIntoView) activeEl.scrollIntoView({ block: 'nearest' });
+    d.input.setAttribute('aria-activedescendant', 'email-opt-' + idx);
+  }
+
+  function openEmailSuggestFor(s, el) {
+    if (!s || !el || state.selectedId !== s.id) { closeEmailSuggest(); return; }
+    var query = clean(el.value).replace(/\s+/g, '');
+    if (!query) { closeEmailSuggest(); return; }
+    var items = matchingEmailSuggestions(el.value);
+    if (!items.length) { closeEmailSuggest(); return; }
+    emailBox.shipId = s.id;
+    emailBox.query = query.toLowerCase();
+    renderEmailItems(items);
+  }
+
+  function chooseEmailSuggestion(s, mail) {
+    if (!s || !mail) return;
+    var el = $('#f-correo');
+    closeEmailSuggest();
+    s.correo = mail;
+    s._touched.correo = true;
+    if (el && liveEditorShipment(el) === s) {
+      el.value = mail;
+      try { el.setSelectionRange(mail.length, mail.length); } catch (err) { /* sin selección */ }
+    }
+    rememberRecentEmail(mail);
+    onShipmentEdited(s, 'correo');
+  }
+
+  function selectEmailIndex(idx) {
+    var s = current();
+    if (!s || emailBox.shipId !== s.id) return;
+    var mail = emailBox.items[idx];
+    if (!mail) return;
+    chooseEmailSuggestion(s, mail);
+  }
+
   function rebuildComunaSelect(s) {
     var sel = document.getElementById('f-comuna');
     if (!sel) return;
@@ -1468,6 +1656,7 @@
     if (!editor) return;
     // Cancela sugerencias/avisos pendientes del envío anterior antes de reemplazar el HTML.
     resetAddressSuggest();
+    closeEmailSuggest();
     // Mientras se reemplaza el HTML, si había un campo enfocado el navegador
     // dispara focusout de forma síncrona. El atributo data-ship-id permite saber
     // a qué envío pertenecía ese campo (el anterior) y no confundirlo con el nuevo.
@@ -2165,6 +2354,7 @@
     }
     onShipmentEdited(s, field);
     if (field === 'calle') queueAddressSuggest(s, el);
+    else if (field === 'correo') openEmailSuggestFor(s, el);
   }
 
   function onEditorChange(e) {
@@ -2229,6 +2419,7 @@
     var raw = el.value;
 
     if (field === 'calle') closeAddressSuggest();
+    if (field === 'correo') closeEmailSuggest();
 
     if (field === 'telefono') {
       var trimmed = raw.trim();
@@ -2253,6 +2444,7 @@
       var mail = raw.replace(/\s+/g, '').trim();
       if (mail !== raw) el.value = mail;
       s.correo = mail;
+      if (CORE.isValidEmail(mail)) rememberRecentEmail(mail);
     } else {
       var t = raw.replace(/\s+/g, ' ').trim();
       if (t !== raw) el.value = t;
@@ -2276,6 +2468,11 @@
   }
 
   function onEditorClick(e) {
+    var emailOption = e.target && e.target.closest ? e.target.closest('[data-email-idx]') : null;
+    if (emailOption) {
+      selectEmailIndex(Number(emailOption.getAttribute('data-email-idx')));
+      return;
+    }
     var addrOption = e.target && e.target.closest ? e.target.closest('[data-addr-idx]') : null;
     if (addrOption) {
       selectAddressIndex(Number(addrOption.getAttribute('data-addr-idx')));
@@ -2294,15 +2491,70 @@
   // En las opciones se usa pointerdown para elegir antes de que el foco salga del
   // campo (en táctil y mouse); así la lista no se cierra antes del clic.
   function onEditorPointerDown(e) {
+    var emailOption = e.target && e.target.closest ? e.target.closest('[data-email-idx]') : null;
+    if (emailOption) {
+      e.preventDefault();
+      selectEmailIndex(Number(emailOption.getAttribute('data-email-idx')));
+      return;
+    }
     var addrOption = e.target && e.target.closest ? e.target.closest('[data-addr-idx]') : null;
     if (!addrOption) return;
     e.preventDefault();
     selectAddressIndex(Number(addrOption.getAttribute('data-addr-idx')));
   }
 
+  function onEditorEmailKeydown(e, el) {
+    var s = liveEditorShipment(el);
+    if (!s) return;
+    var key = e.key;
+    var open = emailBox.open && emailBox.shipId === s.id;
+    var plain = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+
+    if (open && key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeEmailSuggest();
+      return;
+    }
+    if (open && emailBox.items.length) {
+      if (plain && key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveEmail(emailBox.active + 1);
+        return;
+      }
+      if (plain && key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveEmail(emailBox.active - 1);
+        return;
+      }
+      if (plain && key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        selectEmailIndex(emailBox.active >= 0 ? emailBox.active : 0);
+        return;
+      }
+      if (key === 'Tab') {
+        closeEmailSuggest();
+        return;
+      }
+    }
+    if (!open && plain && key === 'ArrowDown' && clean(el.value)) {
+      e.preventDefault();
+      e.stopPropagation();
+      openEmailSuggestFor(s, el);
+    }
+  }
+
   function onEditorKeydown(e) {
     var el = closestField(e.target);
-    if (!el || el.id !== 'f-calle' || e.isComposing) return;
+    if (!el || e.isComposing) return;
+    if (el.id === 'f-correo') {
+      onEditorEmailKeydown(e, el);
+      return;
+    }
+    if (el.id !== 'f-calle') return;
     var s = liveEditorShipment(el);
     if (!s) return;
     var key = e.key;
@@ -2537,9 +2789,14 @@
     editor.addEventListener('pointerdown', onEditorPointerDown);
 
     document.addEventListener('pointerdown', function (e) {
-      if (!addr.open) return;
-      var inside = e.target && e.target.closest ? e.target.closest('[data-wrap="calle"]') : null;
-      if (!inside) closeAddressSuggest();
+      if (addr.open) {
+        var insideAddr = e.target && e.target.closest ? e.target.closest('[data-wrap="calle"]') : null;
+        if (!insideAddr) closeAddressSuggest();
+      }
+      if (emailBox.open) {
+        var insideEmail = e.target && e.target.closest ? e.target.closest('[data-wrap="correo"]') : null;
+        if (!insideEmail) closeEmailSuggest();
+      }
     }, true);
 
     document.addEventListener('keydown', onGlobalKeydown);
@@ -2552,6 +2809,7 @@
   function init() {
     var restored = loadState();
     recentAddrs = loadRecentAddresses();
+    recentEmails = loadRecentEmails();
     var subtitle = $('#app-subtitle');
     if (subtitle) {
       subtitle.textContent = 'Prepago · Plantilla Bluexpress v' + DATA.version + ' · Entrega a domicilio';

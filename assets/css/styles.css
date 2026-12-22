@@ -816,6 +816,12 @@ button { font-family: inherit; }
 }
 .addr-option.is-recent > .ic { color: var(--muted); }
 .addr-opt-sub { font-size: 12px; color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
+.email-control { position: relative; }
+.email-suggest { max-width: 100%; }
+.email-suggest .addr-option { align-items: center; }
+.email-suggest .addr-option > .ic { margin-top: 0; color: var(--muted); }
+.email-suggest .addr-opt-text { flex: 1; min-width: 0; }
+.email-suggest .addr-opt-main { overflow-wrap: anywhere; }
 .addr-msg {
   display: flex;
   align-items: flex-start;
