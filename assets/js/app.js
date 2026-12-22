@@ -85,6 +85,39 @@
   var exporting = false;
   var regionKeyAt = 0;                        // evita robar el foco al recorrer regiones con el teclado
 
+  /* ------------------------------------------------------------------ */
+  /* Sugerencias de dirección (ArcGIS World Geocoding, en línea)        */
+  /* ------------------------------------------------------------------ */
+  var ADDRESS_SUGGEST_URL = 'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/suggest';
+  var ADDRESS_CANDIDATES_URL = 'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates';
+  var ADDR_MIN_CHARS = 3;
+  var ADDR_DEBOUNCE_MS = 350;
+  var ADDR_CACHE_TTL = 5 * 60 * 1000;
+  var ADDR_MAX = 6;
+  // Centro aproximado de cada región (x, y) para sesgar las sugerencias.
+  var REGION_BIAS = {
+    CL_AP: [-70.30, -18.48], CL_TA: [-69.80, -20.20], CL_AN: [-69.50, -23.60],
+    CL_AT: [-70.00, -27.10], CL_CO: [-71.00, -31.00], CL_VS: [-71.62, -33.05],
+    CL_RM: [-70.66, -33.45], CL_LI: [-71.20, -34.60], CL_ML: [-71.50, -35.60],
+    CL_NB: [-72.00, -36.60], CL_BI: [-72.50, -37.50], CL_AR: [-72.50, -38.80],
+    CL_LR: [-73.00, -39.80], CL_LL: [-73.00, -41.50], CL_AI: [-73.00, -46.00],
+    CL_MA: [-72.00, -52.50]
+  };
+  var addr = {
+    timer: null,
+    ctrl: null,
+    resolveCtrl: null,
+    resolveSeq: 0,
+    token: 0,
+    open: false,
+    shipId: null,
+    query: '',
+    items: [],
+    active: -1,
+    cache: {},          // sugerencias por consulta + sesgo
+    resolveCache: {}    // candidato resuelto por magicKey
+  };
+
   function makeId() {
     idCounter++;
     return 's' + Date.now().toString(36) + '_' + idCounter.toString(36) + Math.random().toString(36).slice(2, 6);
@@ -444,7 +477,16 @@
     if (cfg.maxlength) attrs.push('maxlength="' + cfg.maxlength + '"');
     if (cfg.required) attrs.push('aria-required="true"');
     if (cfg.spellcheck === false) attrs.push('spellcheck="false"');
+    if (cfg.extraAttrs) attrs.push(cfg.extraAttrs);
     return '<input ' + attrs.join(' ') + '>';
+  }
+
+  function addressSuggestHTML() {
+    return '<div class="addr-suggest" id="addr-suggest" data-addr-suggest hidden>' +
+      '<div class="addr-options" id="addr-suggest-list" role="listbox" aria-label="Sugerencias de dirección"></div>' +
+      '<div class="addr-msg" data-addr-msg role="status" hidden></div>' +
+      '<div class="addr-attrib">Sugerencias: ArcGIS World Geocoding</div>' +
+      '</div>';
   }
 
   function emptyStateHTML() {
@@ -536,7 +578,12 @@
       }) +
       wrapField({
         name: 'calle', span: 3, label: 'Nombre de la calle', required: true,
-        control: inputHTML({ name: 'calle', value: s.calle, placeholder: 'Ej: Av. Providencia', maxlength: 120, required: true }),
+        control: '<div class="addr-control">' + inputHTML({
+          name: 'calle', value: s.calle, placeholder: 'Ej: Av. Providencia 1234', maxlength: 120, required: true,
+          spellcheck: false,
+          extraAttrs: 'role="combobox" aria-autocomplete="list" aria-expanded="false" aria-haspopup="listbox" aria-controls="addr-suggest-list" data-addr-input'
+        }) + addressSuggestHTML() + '</div>',
+        hint: 'Escribe calle y número; elige una sugerencia para completar región y comuna (requiere conexión).',
       }) +
       wrapField({
         name: 'numero', span: 1, label: 'N° Domicilio', required: true,
@@ -725,6 +772,425 @@
     updateDuplicateWarning(s);
   }
 
+  /* ------------------------------------------------------------------ */
+  /* Sugerencias de dirección en línea                                  */
+  /* ------------------------------------------------------------------ */
+  function findShipmentById(id) {
+    for (var i = 0; i < state.shipments.length; i++) {
+      if (state.shipments[i].id === id) return state.shipments[i];
+    }
+    return null;
+  }
+
+  function addrDom() {
+    var input = $('#f-calle');
+    if (!input) return null;
+    var wrap = input.closest('[data-wrap="calle"]');
+    if (!wrap) return null;
+    return {
+      input: input,
+      wrap: wrap,
+      box: wrap.querySelector('[data-addr-suggest]'),
+      list: wrap.querySelector('#addr-suggest-list'),
+      msg: wrap.querySelector('[data-addr-msg]')
+    };
+  }
+
+  function cancelAddressFetch() {
+    if (addr.timer) {
+      clearTimeout(addr.timer);
+      addr.timer = null;
+    }
+    addr.token++;
+    if (addr.ctrl) {
+      try { addr.ctrl.abort(); } catch (err) { /* nada */ }
+      addr.ctrl = null;
+    }
+  }
+
+  function closeAddressSuggest() {
+    cancelAddressFetch();
+    addr.open = false;
+    addr.shipId = null;
+    addr.query = '';
+    addr.items = [];
+    addr.active = -1;
+    var d = addrDom();
+    if (!d) return;
+    if (d.box) d.box.hidden = true;
+    if (d.list) d.list.innerHTML = '';
+    if (d.msg) {
+      d.msg.hidden = true;
+      d.msg.innerHTML = '';
+      d.msg.className = 'addr-msg';
+    }
+    d.input.setAttribute('aria-expanded', 'false');
+    d.input.removeAttribute('aria-activedescendant');
+  }
+
+  // Cierre completo: también descarta la consulta de detalle en curso (al cambiar de envío).
+  function resetAddressSuggest() {
+    closeAddressSuggest();
+    addr.resolveSeq++;
+    if (addr.resolveCtrl) {
+      try { addr.resolveCtrl.abort(); } catch (err) { /* nada */ }
+      addr.resolveCtrl = null;
+    }
+  }
+
+  function showAddressMessage(kind, text) {
+    var d = addrDom();
+    if (!d || !d.box) return;
+    addr.open = true;
+    addr.items = [];
+    addr.active = -1;
+    d.box.hidden = false;
+    d.input.setAttribute('aria-expanded', 'true');
+    d.input.removeAttribute('aria-activedescendant');
+    if (d.list) d.list.innerHTML = '';
+    if (d.msg) {
+      d.msg.className = 'addr-msg' + (kind ? ' addr-msg-' + kind : '');
+      d.msg.innerHTML = (kind === 'loading' ? '<span class="addr-spinner" aria-hidden="true"></span>' : '') +
+        '<span>' + esc(text) + '</span>';
+      d.msg.hidden = false;
+    }
+  }
+
+  function renderAddressItems(items) {
+    var d = addrDom();
+    if (!d || !d.box) return;
+    addr.open = true;
+    addr.items = items;
+    addr.active = items.length ? 0 : -1;
+    d.box.hidden = false;
+    d.input.setAttribute('aria-expanded', 'true');
+    if (d.msg) {
+      d.msg.hidden = true;
+      d.msg.innerHTML = '';
+    }
+    if (d.list) {
+      d.list.innerHTML = items.map(function (item, idx) {
+        var parts = item.text.split(',').map(function (x) { return clean(x); }).filter(Boolean);
+        var main = parts.shift() || item.text;
+        if (parts.length && /^(chl|chile)$/i.test(parts[parts.length - 1])) parts.pop();
+        var sub = parts.join(', ');
+        return '<div class="addr-option' + (idx === 0 ? ' is-active' : '') + '" id="addr-opt-' + idx +
+          '" role="option" aria-selected="' + (idx === 0 ? 'true' : 'false') + '" data-addr-idx="' + idx + '">' +
+          icon('mapPin') +
+          '<span class="addr-opt-text"><span class="addr-opt-main">' + esc(main) + '</span>' +
+          (sub ? '<span class="addr-opt-sub">' + esc(sub) + '</span>' : '') + '</span></div>';
+      }).join('');
+    }
+    if (addr.active >= 0) d.input.setAttribute('aria-activedescendant', 'addr-opt-' + addr.active);
+    else d.input.removeAttribute('aria-activedescendant');
+  }
+
+  function setActiveAddress(idx) {
+    if (!addr.items.length) return;
+    idx = ((idx % addr.items.length) + addr.items.length) % addr.items.length;
+    addr.active = idx;
+    var d = addrDom();
+    if (!d) return;
+    $$('.addr-option', d.list).forEach(function (el) {
+      var on = Number(el.getAttribute('data-addr-idx')) === idx;
+      el.classList.toggle('is-active', on);
+      el.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    var activeEl = d.list.querySelector('#addr-opt-' + idx);
+    if (activeEl && activeEl.scrollIntoView) activeEl.scrollIntoView({ block: 'nearest' });
+    d.input.setAttribute('aria-activedescendant', 'addr-opt-' + idx);
+  }
+
+  function addressBias(s) {
+    var reg = s && s.region ? REGION_BY_NAME.get(s.region) : null;
+    return REGION_BIAS[reg && reg.code] || [-70.66, -33.45];
+  }
+
+  function buildAddressSuggestUrl(query, s) {
+    var bias = addressBias(s);
+    return ADDRESS_SUGGEST_URL + '?f=json' +
+      '&text=' + encodeURIComponent(query) +
+      '&countryCode=CHL&category=Address' +
+      '&maxSuggestions=' + ADDR_MAX +
+      '&searchExtent=' + encodeURIComponent('-75.7,-17.5,-66.9,-56.1') +
+      '&location=' + encodeURIComponent(bias[0] + ',' + bias[1]);
+  }
+
+  function queueAddressSuggest(s, el) {
+    cancelAddressFetch();
+    var raw = clean(el.value);
+    if (raw.length < ADDR_MIN_CHARS) {
+      closeAddressSuggest();
+      return;
+    }
+    if (!s || state.selectedId !== s.id) return;
+    var queryKey = raw.toLowerCase();
+    var cacheKey = queryKey + '|' + addressBias(s).join(',');
+    var cached = addr.cache[cacheKey];
+    addr.shipId = s.id;
+    addr.query = queryKey;
+    if (cached && Date.now() - cached.at < ADDR_CACHE_TTL) {
+      addr.timer = setTimeout(function () {
+        addr.timer = null;
+        var d = addrDom();
+        if (!d || state.selectedId !== s.id || !liveEditorShipment(d.input)) return;
+        if (clean(d.input.value).toLowerCase() !== queryKey) return;
+        if (cached.items.length) renderAddressItems(cached.items);
+        else showAddressMessage('empty', 'Sin coincidencias. Puedes escribir la dirección manualmente.');
+      }, 80);
+      return;
+    }
+    addr.timer = setTimeout(function () {
+      addr.timer = null;
+      fetchAddressSuggestions(s.id, raw, cacheKey);
+    }, ADDR_DEBOUNCE_MS);
+  }
+
+  function fetchAddressSuggestions(shipId, rawQuery, cacheKey) {
+    var s = findShipmentById(shipId);
+    if (!s || state.selectedId !== shipId) return;
+    var d = addrDom();
+    if (!d || !liveEditorShipment(d.input)) return;
+    if (clean(d.input.value).toLowerCase() !== rawQuery.toLowerCase()) return;
+    cancelAddressFetch();
+    var token = addr.token;
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    addr.ctrl = ctrl;
+    addr.shipId = shipId;
+    addr.query = rawQuery.toLowerCase();
+    var timedOut = false;
+    var timeoutId = setTimeout(function () {
+      timedOut = true;
+      if (ctrl) ctrl.abort();
+    }, 8000);
+    showAddressMessage('loading', 'Buscando direcciones…');
+    var opts = { credentials: 'omit', referrerPolicy: 'no-referrer' };
+    if (ctrl) opts.signal = ctrl.signal;
+    fetch(buildAddressSuggestUrl(rawQuery, s), opts)
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (data) {
+        clearTimeout(timeoutId);
+        if (token !== addr.token) return;
+        if (data && data.error) throw new Error((data.error && data.error.message) || 'Error de geocodificación');
+        var list = data && Array.isArray(data.suggestions) ? data.suggestions : [];
+        var seen = {};
+        var items = [];
+        for (var i = 0; i < list.length && items.length < ADDR_MAX; i++) {
+          var it = list[i];
+          var text = it && it.text ? clean(it.text) : '';
+          if (!text || !it.magicKey || it.isCollection) continue;
+          if (seen[text]) continue;
+          seen[text] = true;
+          items.push({ text: text, magicKey: it.magicKey });
+        }
+        addr.cache[cacheKey] = { at: Date.now(), items: items };
+        var cur = addrDom();
+        if (!cur || state.selectedId !== shipId || !liveEditorShipment(cur.input)) return;
+        if (clean(cur.input.value).toLowerCase() !== rawQuery.toLowerCase()) return;
+        if (items.length) renderAddressItems(items);
+        else showAddressMessage('empty', 'Sin coincidencias. Puedes escribir la dirección manualmente.');
+      })
+      .catch(function (err) {
+        clearTimeout(timeoutId);
+        if (token !== addr.token) return;
+        if (err && err.name === 'AbortError' && !timedOut) return;
+        if (addr.ctrl === ctrl) addr.ctrl = null;
+        var cur = addrDom();
+        if (!cur || state.selectedId !== shipId || !liveEditorShipment(cur.input)) return;
+        showAddressMessage('error', 'No se pudieron obtener sugerencias. Revisa tu conexión o completa región y comuna manualmente.');
+      });
+  }
+
+  function showAddressResultToast(snap) {
+    var reg = snap.region ? REGION_BY_NAME.get(snap.region) : null;
+    if (reg && snap.comuna) {
+      showToast('Región y comuna completadas: ' + snap.comuna + ' (' + reg.short + ').', { type: 'success', duration: 2600 });
+    } else if (reg) {
+      showToast('Región completada. Elige la comuna manualmente.', { type: 'info', duration: 3000 });
+    } else {
+      showToast('Calle actualizada. Elige región y comuna manualmente.', { type: 'info', duration: 3000 });
+    }
+  }
+
+  // Vuelca los datos de una dirección elegida al envío. Si se pasa "snapshot",
+  // solo actualiza los campos que el usuario no haya cambiado desde ese momento
+  // (se usa al refinar con el detalle que llega después de la sugerencia).
+  function applyAddressData(s, data, snapshot, opts) {
+    opts = opts || {};
+    data = data || {};
+    var newRegion = data.region && REGION_BY_NAME.has(data.region) ? data.region : '';
+    var newReg = newRegion ? REGION_BY_NAME.get(newRegion) : null;
+    var newComuna = newReg && data.comuna && newReg.comunas.indexOf(data.comuna) !== -1 ? data.comuna : '';
+    var newCalle = clean(data.calle).slice(0, 120);
+    var newNum = clean(data.numero).slice(0, 20);
+
+    var canRegion = !snapshot || s.region === snapshot.region;
+    var canComuna = !snapshot || s.comuna === snapshot.comuna;
+    var canCalle = !snapshot || clean(s.calle) === snapshot.calle;
+    var canNum = !snapshot || clean(s.numero) === snapshot.numero;
+
+    var changed = { region: false, comuna: false, calle: false, numero: false };
+    if (newRegion && canRegion && s.region !== newRegion) {
+      s.region = newRegion;
+      changed.region = true;
+    }
+    if (newReg && canComuna && s.region === newRegion) {
+      if (newComuna && s.comuna !== newComuna) {
+        s.comuna = newComuna;
+        changed.comuna = true;
+      } else if (!newComuna && s.region === newRegion && s.comuna && newReg.comunas.indexOf(s.comuna) === -1) {
+        s.comuna = '';
+        changed.comuna = true;
+      }
+    }
+    if (newCalle && canCalle && clean(s.calle) !== newCalle) {
+      s.calle = newCalle;
+      changed.calle = true;
+    }
+    if (newNum && canNum && clean(s.numero) !== newNum) {
+      s.numero = newNum;
+      changed.numero = true;
+    }
+
+    if (opts.initial) {
+      s._touched.calle = true;
+      if (newRegion) s._touched.region = true;
+      if (newComuna) s._touched.comuna = true;
+      if (changed.numero || clean(s.numero)) s._touched.numero = true;
+    } else {
+      if (changed.region) s._touched.region = true;
+      if (changed.comuna) s._touched.comuna = true;
+      if (changed.calle) s._touched.calle = true;
+      if (changed.numero) s._touched.numero = true;
+    }
+
+    var editor = $('#editor');
+    var displayed = !!(editor && state.selectedId === s.id && editor.getAttribute('data-ship-id') === s.id);
+    if (displayed && (changed.region || changed.comuna)) {
+      var regionSel = $('#f-region');
+      if (regionSel) regionSel.value = s.region || '';
+      rebuildComunaSelect(s);
+    }
+    if (displayed && changed.calle) {
+      var calleEl = $('#f-calle');
+      if (calleEl) calleEl.value = s.calle;
+    }
+    if (displayed && changed.numero) {
+      var numEl = $('#f-numero');
+      if (numEl) numEl.value = s.numero;
+    }
+
+    var snap = {
+      region: s.region || '',
+      comuna: s.comuna || '',
+      calle: clean(s.calle),
+      numero: clean(s.numero)
+    };
+    if (changed.region || changed.comuna || changed.calle || changed.numero || opts.initial) {
+      if (displayed) syncEditorState(s);
+      refreshSidebarItem(s.id);
+      refreshStats();
+      saveDraft();
+    }
+    return snap;
+  }
+
+  function finishAddressResolve(shipId, data, snapshot, parsed) {
+    var s = findShipmentById(shipId);
+    if (!s || state.selectedId !== shipId) return;
+    // Si el usuario ya cambió la calle, el detalle que llega tarde pertenece a
+    // otra dirección: no se debe completar región, comuna ni número con él.
+    if (!snapshot || clean(s.calle) !== snapshot.calle) return;
+    var beforeRegion = s.region, beforeComuna = s.comuna;
+    var result = applyAddressData(s, data, snapshot, { initial: false });
+    var gained = (result.region && result.region !== beforeRegion) || (result.comuna && result.comuna !== beforeComuna);
+    if (gained && result.region && result.comuna) {
+      var reg = REGION_BY_NAME.get(result.region);
+      showToast('Región y comuna completadas: ' + result.comuna + ' (' + reg.short + ').', { type: 'success', duration: 2600 });
+    } else if ((!parsed.region || !parsed.comuna) && !(result.region && result.comuna)) {
+      showToast('No se pudo determinar la comuna automáticamente. Elígela manualmente.', { type: 'info', duration: 3000 });
+    }
+  }
+
+  function resolveAddressCandidate(shipId, item, snapshot, parsed) {
+    if (!item || !item.magicKey) {
+      if (parsed && (!parsed.region || !parsed.comuna)) finishAddressResolve(shipId, parsed || {}, snapshot, parsed || {});
+      return;
+    }
+    var seq = ++addr.resolveSeq;
+    if (addr.resolveCtrl) {
+      try { addr.resolveCtrl.abort(); } catch (err) { /* nada */ }
+      addr.resolveCtrl = null;
+    }
+    var cached = addr.resolveCache[item.magicKey];
+    if (cached) {
+      setTimeout(function () {
+        if (seq !== addr.resolveSeq) return;
+        finishAddressResolve(shipId, cached, snapshot, parsed);
+      }, 0);
+      return;
+    }
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    addr.resolveCtrl = ctrl;
+    var url = ADDRESS_CANDIDATES_URL + '?f=json' +
+      '&SingleLine=' + encodeURIComponent(item.text) +
+      '&magicKey=' + encodeURIComponent(item.magicKey) +
+      '&outFields=*&countryCode=CHL&maxLocations=1';
+    var timedOut = false;
+    var timeoutId = setTimeout(function () {
+      timedOut = true;
+      if (ctrl) ctrl.abort();
+    }, 8000);
+    var opts = { credentials: 'omit', referrerPolicy: 'no-referrer' };
+    if (ctrl) opts.signal = ctrl.signal;
+    fetch(url, opts)
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (data) {
+        clearTimeout(timeoutId);
+        if (seq !== addr.resolveSeq) return;
+        var cand = data && data.candidates && data.candidates[0];
+        if (!cand || !cand.attributes) throw new Error('Sin resultado');
+        var resolved = CORE.resolveArcGisAddress(cand.attributes, item.text, DATA.regiones);
+        addr.resolveCache[item.magicKey] = resolved;
+        if (addr.resolveCtrl === ctrl) addr.resolveCtrl = null;
+        finishAddressResolve(shipId, resolved, snapshot, parsed);
+      })
+      .catch(function (err) {
+        clearTimeout(timeoutId);
+        if (seq !== addr.resolveSeq) return;
+        if (err && err.name === 'AbortError' && !timedOut) return;
+        if (addr.resolveCtrl === ctrl) addr.resolveCtrl = null;
+        if (!parsed || !parsed.region || !parsed.comuna) {
+          showToast('No se pudo completar región y comuna automáticamente. Elígela manualmente.', { type: 'info', duration: 3000 });
+        }
+      });
+  }
+
+  function chooseAddressSuggestion(s, item) {
+    if (!s || !item || !item.text) return;
+    var parsed = CORE.parseArcGisSuggestion(item.text, DATA.regiones);
+    var shipId = s.id;
+    closeAddressSuggest();
+    var snap = applyAddressData(s, parsed, null, { initial: true });
+    showAddressResultToast(snap);
+    focusField(clean(s.numero) ? 'dpto' : 'numero');
+    resolveAddressCandidate(shipId, item, snap, parsed);
+  }
+
+  function selectAddressIndex(idx) {
+    var s = current();
+    if (!s || addr.shipId !== s.id) return;
+    var item = addr.items[idx];
+    if (!item) return;
+    chooseAddressSuggestion(s, item);
+  }
+
   function rebuildComunaSelect(s) {
     var sel = document.getElementById('f-comuna');
     if (!sel) return;
@@ -747,6 +1213,8 @@
     opts = opts || {};
     var editor = $('#editor');
     if (!editor) return;
+    // Cancela sugerencias/avisos pendientes del envío anterior antes de reemplazar el HTML.
+    resetAddressSuggest();
     // Mientras se reemplaza el HTML, si había un campo enfocado el navegador
     // dispara focusout de forma síncrona. El atributo data-ship-id permite saber
     // a qué envío pertenecía ese campo (el anterior) y no confundirlo con el nuevo.
@@ -1382,6 +1850,7 @@
       s[field] = el.value;
     }
     onShipmentEdited(s, field);
+    if (field === 'calle') queueAddressSuggest(s, el);
   }
 
   function onEditorChange(e) {
@@ -1445,6 +1914,8 @@
     var field = el.getAttribute('data-field');
     var raw = el.value;
 
+    if (field === 'calle') closeAddressSuggest();
+
     if (field === 'telefono') {
       var trimmed = raw.trim();
       if (trimmed) {
@@ -1490,6 +1961,11 @@
   }
 
   function onEditorClick(e) {
+    var addrOption = e.target && e.target.closest ? e.target.closest('[data-addr-idx]') : null;
+    if (addrOption) {
+      selectAddressIndex(Number(addrOption.getAttribute('data-addr-idx')));
+      return;
+    }
     var btn = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
     if (!btn || btn.disabled) return;
     var action = btn.getAttribute('data-action');
@@ -1498,6 +1974,64 @@
     else if (action === 'duplicate') duplicateCurrent();
     else if (action === 'delete') deleteCurrent();
     else if (action === 'add' || action === 'add-first') addShipment();
+  }
+
+  // En las opciones se usa pointerdown para elegir antes de que el foco salga del
+  // campo (en táctil y mouse); así la lista no se cierra antes del clic.
+  function onEditorPointerDown(e) {
+    var addrOption = e.target && e.target.closest ? e.target.closest('[data-addr-idx]') : null;
+    if (!addrOption) return;
+    e.preventDefault();
+    selectAddressIndex(Number(addrOption.getAttribute('data-addr-idx')));
+  }
+
+  function onEditorKeydown(e) {
+    var el = closestField(e.target);
+    if (!el || el.id !== 'f-calle' || e.isComposing) return;
+    var s = liveEditorShipment(el);
+    if (!s) return;
+    var key = e.key;
+    var open = addr.open && addr.shipId === s.id;
+    var plain = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+
+    if (open && key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAddressSuggest();
+      return;
+    }
+    if (open && addr.items.length) {
+      if (plain && key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveAddress(addr.active + 1);
+        return;
+      }
+      if (plain && key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveAddress(addr.active - 1);
+        return;
+      }
+      if (plain && key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        selectAddressIndex(addr.active >= 0 ? addr.active : 0);
+        return;
+      }
+      if (key === 'Tab') {
+        closeAddressSuggest();
+        return;
+      }
+    }
+    if (!open && plain && key === 'ArrowDown' && clean(el.value).length >= ADDR_MIN_CHARS) {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelAddressFetch();
+      addr.shipId = s.id;
+      addr.query = clean(el.value).toLowerCase();
+      fetchAddressSuggestions(s.id, clean(el.value), addr.query + '|' + addressBias(s).join(','));
+    }
   }
 
   function onShipListClick(e) {
@@ -1684,6 +2218,14 @@
     editor.addEventListener('change', onEditorChange);
     editor.addEventListener('focusout', onEditorFocusOut);
     editor.addEventListener('click', onEditorClick);
+    editor.addEventListener('keydown', onEditorKeydown);
+    editor.addEventListener('pointerdown', onEditorPointerDown);
+
+    document.addEventListener('pointerdown', function (e) {
+      if (!addr.open) return;
+      var inside = e.target && e.target.closest ? e.target.closest('[data-wrap="calle"]') : null;
+      if (!inside) closeAddressSuggest();
+    }, true);
 
     document.addEventListener('keydown', onGlobalKeydown);
     window.addEventListener('pagehide', flushDraft);

@@ -17,8 +17,10 @@ listo para subir a Bluexpress.
    - Se descargará un archivo `plantilla-envio-masivo-bx_AAAA-MM-DD_HHMM.xlsx`.
 4. Sube ese archivo en **Bluexpress → Carga Masiva**.
 
-> El borrador se guarda automáticamente en este navegador (almacenamiento local). No se envía
-> ningún dato a Internet: todo el procesamiento ocurre en tu computador.
+> El borrador se guarda automáticamente en este navegador (almacenamiento local). La aplicación
+> funciona sin Internet: lo único que se consulta en línea son las **sugerencias de dirección**
+> mientras escribes la calle (ver más abajo). El resto de los datos —nombre, teléfono, correo,
+> valores, etc.— nunca sale de tu computador.
 
 ## Obtener una copia (primera vez)
 
@@ -69,7 +71,14 @@ Detalles:
     región (342 comunas, con los nombres exactos de la hoja `BBDD`, incluidas variantes como
     `O’higgins` en Aysén). Si cambias la región, la comuna se limpia y se vuelve a elegir.
     Al elegir la región, el cursor pasa solo a **Comuna**.
-  - Calle, número, dpto/oficina y referencia (opcionales los dos últimos).
+  - **Calle** con **sugerencias de dirección en línea**: al escribir 3 o más caracteres aparecen
+    sugerencias de calles (con su comuna y región) a las que puedes llegar con `↑`/`↓` y elegir con
+    `Enter`, clic o toque. Al elegir una, se completan automáticamente **Región**, **Comuna**,
+    **Calle** y **N° Domicilio** con los nombres oficiales de la plantilla (el número no se
+    inventa: si la sugerencia no lo trae, el foco pasa a **N° Domicilio** para que lo escribas).
+    Si no hay conexión o el servicio falla, se muestra un aviso y puedes seguir llenando los campos
+    a mano como siempre.
+  - **N° Domicilio**, **Dpto / Oficina** y **Referencia** (los dos últimos opcionales).
 - **Contenido**: descripción, valor en pesos con separador de miles (se puede editar un dígito
   del medio sin que el cursor salte), garantía (No / Sí), N° de boleta o factura (opcional; se
   avisa si eliges garantía y no indicas boleta) y tamaño XS / S / M / L con sus rangos de peso.
@@ -87,11 +96,30 @@ Detalles:
   (mantiene el borrador) o **Empezar nueva carga** (limpia el borrador para comenzar otro lote,
   con opción de **Deshacer**).
 
+### Sugerencias de dirección (en línea)
+
+- Se consultan a **ArcGIS World Geocoding** de Esri (`geocode.arcgis.com`) mientras escribes en
+  **Calle**, después de una pausa breve (~350 ms) y desde 3 caracteres. La consulta se limita a
+  Chile y sesga los resultados hacia la región ya elegida (o hacia Santiago si aún no eliges una).
+- **Qué se envía**: solo el texto escrito en **Calle** (y la región/coordenada aproximada de
+  sesgo). Al elegir una sugerencia se envía además su identificador para obtener el detalle de
+  comuna/región si hace falta. Las peticiones no llevan cookies ni otros datos del formulario.
+- Si el servicio no responde (sin Internet, error o tiempo de espera agotado), la lista muestra
+  un aviso y la aplicación sigue funcionando igual: Región, Comuna, Calle y N° Domicilio se
+  pueden completar y corregir manualmente, y la exportación funciona sin conexión.
+- Los resultados sugeridos son referenciales; revisa que calle y número correspondan a la
+  dirección real antes de exportar.
+- La lista se puede usar con teclado (`↑`/`↓`, `Enter`, `Esc`, `Tab`), mouse o pantalla táctil.
+  Para evitar consultas innecesarias, las respuestas se reutilizan durante unos minutos en memoria.
+
 ### Atajos de teclado
 
 | Atajo | Dónde | Acción |
 |---|---|---|
 | `Enter` | Campo de texto del formulario | Pasa al siguiente campo (en selectores y radios se mantiene el comportamiento normal) |
+| `Enter` | Calle con sugerencias abiertas | Elige la sugerencia activa y completa región/comuna; con la lista cerrada, pasa al siguiente campo |
+| `↑` / `↓` | Calle con sugerencias | Recorre las sugerencias (con la lista cerrada y 3+ caracteres, `↓` la abre) |
+| `Esc` | Calle con sugerencias | Cierra la lista sin borrar lo escrito |
 | `Ctrl+Enter` | En cualquier parte del formulario | Agrega otro envío. Si el actual está vacío lo enfoca; si está incompleto, marca los errores y lleva al primero |
 | `Alt+↑` / `Alt+↓` | En cualquier parte | Envío anterior / siguiente (si hay búsqueda activa, recorre solo los resultados visibles) |
 | `/` | Fuera de un campo de texto | Va al buscador de la lista lateral |
@@ -142,17 +170,18 @@ assets/css/styles.css           Estilos
 assets/img/bluexpress.png       Logo
 assets/js/zip.js                Lector/escritor ZIP (sin dependencias)
 assets/js/xlsx-export.js        Rellena la plantilla y arma el .xlsx
-assets/js/core.js               Reglas de validación, normalización y duplicados
-assets/js/app.js                Interfaz, estado, borrador y eventos
+assets/js/core.js               Reglas de validación, normalización, duplicados y cruce de direcciones
+assets/js/app.js                Interfaz, estado, borrador, eventos y sugerencias de dirección
 assets/js/data.js               Regiones/comunas/catálogos (generado)
 assets/js/template-data.js      Plantilla incrustada en base64 (generado)
 plantilla/plantilla-envio-masivo-bx.xlsx   Copia de la plantilla original
 tools/build_assets.py           Regenera data.js y template-data.js desde la plantilla
-tools/test_core.mjs             Pruebas de validaciones (node tools/test_core.mjs)
+tools/test_core.mjs             Pruebas de validaciones y de direcciones (node tools/test_core.mjs)
 tools/test_export.mjs           Pruebas de exportación (node tools/test_export.mjs)
 tools/verify_export.py          Verificación del .xlsx generado (requiere openpyxl)
 tools/test_ui.mjs               Prueba de interfaz en Chrome (requiere playwright-core)
 tools/test_ui_qol.mjs           Prueba de atajos, búsqueda, duplicados y preferencias
+tools/test_ui_autocomplete.mjs  Prueba de sugerencias de dirección con respuestas simuladas
 ```
 
 ## Pruebas
@@ -165,12 +194,14 @@ node tools/test_export.mjs
 python tools/verify_export.py tools/_salida_prueba.xlsx
 ```
 
-Las pruebas de interfaz usan Chrome headless y `playwright-core`:
+Las pruebas de interfaz usan Chrome headless y `playwright-core` (la de autocompletado simula las
+respuestas de ArcGIS, por lo que no necesita Internet):
 
 ```powershell
 npm install --no-save playwright-core
 node tools/test_ui.mjs
 node tools/test_ui_qol.mjs
+node tools/test_ui_autocomplete.mjs
 ```
 
 Variables opcionales: `CHROME_PATH` (ruta a `chrome.exe` si no está en la ubicación habitual) y
@@ -198,4 +229,4 @@ para recibir los cambios.
 
 Probado en Chrome/Edge de escritorio (también funciona en tablet y móvil). La exportación usa
 `CompressionStream` del navegador con respaldo sin compresión, por lo que no necesita conexión
-a Internet ni librerías externas.
+a Internet ni librerías externas. Solo las sugerencias de dirección requieren conexión.

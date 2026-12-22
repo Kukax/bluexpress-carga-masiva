@@ -52,7 +52,7 @@ t('teléfonos válidos', () => {
 });
 
 t('teléfonos inválidos', () => {
-  ['123', '1234567', '5691234567', '56123456789', '5691234567890', 'abcdefgh', ''].forEach((p) => {
+  ['123', '1234567', '5691234567', '5612345678', '5691234567890', 'abcdefgh', ''].forEach((p) => {
     assert.equal(Core.isValidPhone(p), false, p);
   });
 });
@@ -152,7 +152,7 @@ t('detección de duplicados por teléfono o correo', () => {
   const a = base({ telefono: '912345678', correo: 'juan@correo.cl' });
   const b = base({ telefono: '56912345678', correo: 'otro@correo.cl' }); // mismo teléfono normalizado
   const c = base({ telefono: '22345678', correo: 'JUAN@correo.cl' });    // mismo correo, mayúsculas
-  const d = base({ telefono: '22345678', correo: 'nadie@correo.cl' });   // distinto
+  const d = base({ telefono: '22345679', correo: 'nadie@correo.cl' });   // distinto
   assert.deepEqual(Core.duplicateMatch(a, b), ['telefono']);
   assert.deepEqual(Core.duplicateMatch(a, c), ['correo']);
   assert.deepEqual(Core.duplicateMatch(a, d), []);
@@ -164,6 +164,92 @@ t('detección de duplicados por teléfono o correo', () => {
   assert.equal(Core.duplicateText(['telefono']), 'el mismo teléfono');
   assert.equal(Core.duplicateText(['correo']), 'el mismo correo');
   assert.equal(Core.duplicateText(['telefono', 'correo']), 'el mismo teléfono y correo');
+});
+
+t('normalización de nombres de lugares', () => {
+  assert.equal(Core.normalizePlace('O’Higgins'), 'o higgins');
+  assert.equal(Core.normalizePlace('  Región   Metropolitana  '), 'region metropolitana');
+  assert.equal(Core.normalizePlace('Aysén'), 'aysen');
+  assert.equal(Core.normalizePlace('Ñuñoa'), 'nunoa');
+});
+
+t('cruce de región con nombres de ArcGIS y abreviaturas', () => {
+  const reg = (name) => DATA.regiones.find((r) => r.name === name);
+  assert.equal(Core.matchRegion('Metropolitana de Santiago', DATA.regiones, 'RM'), reg('Región Metropolitana de Santiago'));
+  assert.equal(Core.matchRegion('Ignorado', DATA.regiones, 'RM'), reg('Región Metropolitana de Santiago'));
+  assert.equal(Core.matchRegion('La Araucanía', DATA.regiones), reg('Región de la Araucanía'));
+  assert.equal(Core.matchRegion('Aysén del General Carlos Ibáñez del Campo', DATA.regiones), reg('Región de Aisén del Gral. Carlos Ibañez del Campo'));
+  assert.equal(Core.matchRegion('Magallanes y La Antártica Chilena', DATA.regiones), reg('Región de Magallanes y de la Antártica Chilena'));
+  assert.equal(Core.matchRegion('Libertador General Bernardo O’Higgins', DATA.regiones), reg("Región del Libertador Gral. Bernardo O'Higgins"));
+  assert.equal(Core.matchRegion('Biobío', DATA.regiones), reg('Región del Biobío'));
+  assert.equal(Core.matchRegion('Santiago', DATA.regiones), null);
+  assert.equal(Core.matchRegion('Cautín', DATA.regiones), null);
+});
+
+t('cruce de comuna y alias del geocodificador', () => {
+  const rm = DATA.regiones.find((r) => r.code === 'CL_RM');
+  const vs = DATA.regiones.find((r) => r.code === 'CL_VS');
+  const oh = DATA.regiones.find((r) => r.code === 'CL_LI');
+  assert.equal(Core.matchComuna(rm, 'Providencia'), 'Providencia');
+  assert.equal(Core.matchComuna(rm, 'Ñuñoa'), 'Ñuñoa');
+  assert.equal(Core.matchComuna(rm, 'Til Til'), 'Tiltil');
+  assert.equal(Core.matchComuna(vs, 'Llay Llay'), 'Llaillay');
+  assert.equal(Core.matchComuna(oh, 'Marchigüe'), 'Marchihue');
+  assert.equal(Core.matchComuna(rm, 'Cochrane'), '');
+  assert.equal(Core.matchComuna(null, 'Providencia'), '');
+});
+
+t('separar calle y número', () => {
+  assert.deepEqual(Core.splitStreetAndNumber('Avenida Providencia 1234', '1234'), { calle: 'Avenida Providencia', numero: '1234' });
+  assert.deepEqual(Core.splitStreetAndNumber('Calle Balmaceda 50', ''), { calle: 'Calle Balmaceda', numero: '50' });
+  assert.deepEqual(Core.splitStreetAndNumber('Camino a Farellones', ''), { calle: 'Camino a Farellones', numero: '' });
+  assert.deepEqual(Core.splitStreetAndNumber('Calle 21', ''), { calle: 'Calle 21', numero: '' });
+});
+
+t('interpretar texto de sugerencia ArcGIS', () => {
+  assert.deepEqual(Core.parseArcGisSuggestion('Avenida Providencia 1234, Providencia, Santiago, Metropolitana de Santiago, 7500571, CHL', DATA.regiones), {
+    region: 'Región Metropolitana de Santiago', comuna: 'Providencia', calle: 'Avenida Providencia', numero: '1234'
+  });
+  assert.deepEqual(Core.parseArcGisSuggestion('Avenida Alemania 500, Temuco, Cautín, La Araucanía, 4810296, CHL', DATA.regiones), {
+    region: 'Región de la Araucanía', comuna: 'Temuco', calle: 'Avenida Alemania', numero: '500'
+  });
+  assert.deepEqual(Core.parseArcGisSuggestion('Calle Balmaceda, Puerto Montt, Llanquihue, Los Lagos, 552, CHL', DATA.regiones), {
+    region: 'Región de los Lagos', comuna: 'Puerto Montt', calle: 'Calle Balmaceda', numero: ''
+  });
+  assert.deepEqual(Core.parseArcGisSuggestion('Calle Balmaceda 50, Llaillay, San Felipe de Aconcagua, Valparaíso, 2220194, CHL', DATA.regiones), {
+    region: 'Región de Valparaíso', comuna: 'Llaillay', calle: 'Calle Balmaceda', numero: '50'
+  });
+});
+
+t('resolver atributos de findAddressCandidates', () => {
+  const p = Core.resolveArcGisAddress({
+    Region: 'Metropolitana de Santiago', RegionAbbr: 'RM', City: 'Providencia',
+    StAddr: 'Avenida Providencia 1234', AddNum: '1234'
+  }, 'Avenida Providencia 1234, Providencia, Santiago, Metropolitana de Santiago, 7500571, CHL', DATA.regiones);
+  assert.deepEqual(p, {
+    region: 'Región Metropolitana de Santiago', comuna: 'Providencia', calle: 'Avenida Providencia', numero: '1234'
+  });
+  const l = Core.resolveArcGisAddress({
+    Region: 'Los Lagos', RegionAbbr: 'LL', City: 'Puerto Montt',
+    StAddr: 'Calle Balmaceda', AddNum: ''
+  }, 'Calle Balmaceda, Puerto Montt, Llanquihue, Los Lagos, 552, CHL', DATA.regiones);
+  assert.deepEqual(l, {
+    region: 'Región de los Lagos', comuna: 'Puerto Montt', calle: 'Calle Balmaceda', numero: ''
+  });
+  const a = Core.resolveArcGisAddress({
+    Region: 'Aysén del General Carlos Ibáñez del Campo', RegionAbbr: 'AI', City: 'Coyhaique',
+    StAddr: 'Calle O´Higgins 123', AddNum: '123'
+  }, 'Calle O´Higgins 123, Coyhaique, Aysén del General Carlos Ibáñez del Campo, 595, CHL', DATA.regiones);
+  assert.deepEqual(a, {
+    region: 'Región de Aisén del Gral. Carlos Ibañez del Campo', comuna: 'Coyhaique', calle: 'Calle O´Higgins', numero: '123'
+  });
+  const f = Core.resolveArcGisAddress({
+    Region: 'Metropolitana de Santiago', RegionAbbr: 'RM', City: 'Lo Barnechea',
+    StAddr: 'Camino a Farellones', AddNum: ''
+  }, 'Camino a Farellones, Lo Barnechea, Santiago, Metropolitana de Santiago, 759, CHL', DATA.regiones);
+  assert.deepEqual(f, {
+    region: 'Región Metropolitana de Santiago', comuna: 'Lo Barnechea', calle: 'Camino a Farellones', numero: ''
+  });
 });
 
 console.log(`\nRESULTADO: ${ok} pruebas OK`);

@@ -101,6 +101,216 @@
     return 'el mismo correo';
   }
 
+  /* ------------------------------------------------------------------ */
+  /* Direcciones: normalización y cruce con regiones/comunas oficiales  */
+  /* ------------------------------------------------------------------ */
+
+  // Minúsculas, sin tildes ni signos, espacios simples. "O’Higgins" -> "o higgins".
+  function normalizePlace(value) {
+    var s = String(value === null || value === undefined ? '' : value).toLowerCase();
+    try {
+      s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    } catch (err) {
+      s = s.replace(/[áàäâã]/g, 'a').replace(/[éèëê]/g, 'e').replace(/[íìïî]/g, 'i')
+        .replace(/[óòöôõ]/g, 'o').replace(/[úùüû]/g, 'u').replace(/ñ/g, 'n');
+    }
+    return s.replace(/[’'`´]/g, ' ').replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // Nombres alternativos que usan los geocodificadores (ArcGIS, OSM, etc.).
+  var REGION_ALIASES = {
+    CL_AP: ['arica y parinacota', 'arica parinacota', 'xv region'],
+    CL_TA: ['tarapaca', 'i region'],
+    CL_AN: ['antofagasta', 'ii region'],
+    CL_AT: ['atacama', 'iii region'],
+    CL_CO: ['coquimbo', 'iv region'],
+    CL_VS: ['valparaiso', 'v region'],
+    CL_RM: ['region metropolitana', 'region metropolitana de santiago', 'metropolitana de santiago', 'metropolitana', 'rm', 'xiii region'],
+    CL_LI: ['ohiggins', 'o higgins', 'libertador general bernardo ohiggins', 'libertador bernardo ohiggins',
+      'region del libertador general bernardo ohiggins', 'region del libertador bernardo ohiggins', 'vi region'],
+    CL_ML: ['maule', 'vii region'],
+    CL_NB: ['nuble', 'xvi region'],
+    CL_BI: ['biobio', 'bio bio', 'region del biobio', 'region del bio bio', 'viii region'],
+    CL_AR: ['araucania', 'la araucania', 'ix region'],
+    CL_LR: ['los rios', 'region de los rios', 'xiv region'],
+    CL_LL: ['los lagos', 'region de los lagos', 'x region'],
+    CL_AI: ['aysen', 'aisen', 'aysen del general carlos ibanez del campo', 'aisen del general carlos ibanez del campo',
+      'region aysen del general carlos ibanez del campo', 'region de aisen del general carlos ibanez del campo',
+      'region de aysen del general carlos ibanez del campo', 'region aisen del general carlos ibanez del campo', 'xi region'],
+    CL_MA: ['magallanes', 'magallanes y la antartica chilena', 'magallanes y de la antartica chilena',
+      'region de magallanes y de la antartica chilena', 'region de magallanes', 'xii region']
+  };
+
+  var REGION_ABBRS = {
+    AP: 'CL_AP', TA: 'CL_TA', AN: 'CL_AN', AT: 'CL_AT', CO: 'CL_CO', VS: 'CL_VS', RM: 'CL_RM',
+    LI: 'CL_LI', ML: 'CL_ML', NB: 'CL_NB', BI: 'CL_BI', AR: 'CL_AR', LR: 'CL_LR', LL: 'CL_LL',
+    AI: 'CL_AI', MA: 'CL_MA'
+  };
+
+  // Algunos nombres de comuna cambian levemente entre la plantilla y el geocodificador.
+  var COMUNA_ALIASES = {
+    'til til': 'tiltil',
+    'marchigue': 'marchihue',
+    'llay llay': 'llaillay',
+    'llayllay': 'llaillay',
+    'puerto saavedra': 'saavedra',
+    'chol chol': 'cholchol',
+    'san francisco de mostazal': 'mostazal'
+  };
+
+  function regionKeys(region) {
+    var keys = [];
+    function add(raw) {
+      var n = normalizePlace(raw);
+      if (n && keys.indexOf(n) === -1) keys.push(n);
+      var stripped = n.replace(/^region (de |del |la )?/, '');
+      if (stripped && keys.indexOf(stripped) === -1) keys.push(stripped);
+      var compact = n.replace(/ /g, '');
+      if (compact && keys.indexOf(compact) === -1) keys.push(compact);
+    }
+    add(region.short);
+    add(region.name);
+    var aliases = REGION_ALIASES[region.code] || [];
+    for (var i = 0; i < aliases.length; i++) add(aliases[i]);
+    return keys;
+  }
+
+  /**
+   * Encuentra la región oficial de la plantilla a partir de un nombre o abreviatura.
+   * @returns objeto de región de BX_DATA o null.
+   */
+  function matchRegion(rawNames, regiones, abbr) {
+    if (abbr) {
+      var byAbbr = REGION_ABBRS[String(abbr).toUpperCase().trim()];
+      if (byAbbr) {
+        for (var a = 0; a < regiones.length; a++) {
+          if (regiones[a].code === byAbbr) return regiones[a];
+        }
+      }
+    }
+    var names = Array.isArray(rawNames) ? rawNames : [rawNames];
+    for (var n = 0; n < names.length; n++) {
+      var norm = normalizePlace(names[n]);
+      if (!norm) continue;
+      var compactNorm = norm.replace(/ /g, '');
+      for (var i = 0; i < regiones.length; i++) {
+        var keys = regionKeys(regiones[i]);
+        for (var k = 0; k < keys.length; k++) {
+          var key = keys[k];
+          if (norm === key || compactNorm === key || (key.length >= 5 && (norm.replace(/ /g, '') === key.replace(/ /g, '')))) {
+            return regiones[i];
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Encuentra una comuna oficial dentro de la región indicada.
+   * @param region objeto de región de BX_DATA
+   * @param rawNames nombre o lista de nombres candidatos
+   * @returns nombre exacto de la comuna (según BX_DATA) o ''.
+   */
+  function matchComuna(region, rawNames) {
+    if (!region || !region.comunas) return '';
+    var names = Array.isArray(rawNames) ? rawNames : [rawNames];
+    var lookup = {};
+    for (var i = 0; i < region.comunas.length; i++) {
+      var c = region.comunas[i];
+      var key = normalizePlace(c);
+      lookup[key] = c;
+      lookup[key.replace(/ /g, '')] = c;
+    }
+    for (var n = 0; n < names.length; n++) {
+      var norm = normalizePlace(names[n]);
+      if (!norm) continue;
+      var canonical = COMUNA_ALIASES[norm] || norm;
+      var found = lookup[canonical] || lookup[canonical.replace(/ /g, '')];
+      if (found) return found;
+    }
+    return '';
+  }
+
+  var STREET_GENERIC_WORDS = ['calle', 'pasaje', 'avenida', 'av', 'avda', 'pje', 'camino', 'ruta',
+    'boulevard', 'blvd', 'autopista', 'carretera', 'pasillo', 'peatonal', 'diagonal', 'circunvalacion',
+    'villa', 'poblacion', 'sector', 'parcela'];
+
+  // "Calle 21" es nombre de calle, no calle "Calle" + número 21.
+  // Solo se adivina el número final si queda un nombre de calle propiamente tal.
+  function looksLikeStreetName(street) {
+    var tokens = normalizePlace(street).split(' ').filter(Boolean);
+    if (!tokens.length) return false;
+    var hasNumber = false;
+    for (var i = 0; i < tokens.length; i++) {
+      var t = tokens[i];
+      if (/[a-z]/.test(t) && STREET_GENERIC_WORDS.indexOf(t) === -1) return true;
+      if (/\d/.test(t)) hasNumber = true;
+    }
+    return hasNumber && tokens.length >= 2;
+  }
+
+  // Separa "Avenida Providencia 1234" en calle y número.
+  function splitStreetAndNumber(stAddr, addNum) {
+    var street = clean(stAddr);
+    var num = clean(addNum);
+    if (num) {
+      var escNum = num.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      var re = new RegExp('(?:^|\\s)' + escNum + '$');
+      if (re.test(street)) street = street.replace(re, '').replace(/[\s,]+$/, '');
+    } else {
+      var m = street.match(/^(.*\S)\s+(\d+[A-Za-z]?)$/);
+      if (m && looksLikeStreetName(m[1])) {
+        street = m[1];
+        num = m[2];
+      }
+    }
+    return { calle: clean(street), numero: num };
+  }
+
+  // Interpreta el texto de una sugerencia de ArcGIS sin llamar a la red:
+  // "Avenida Providencia 1234, Providencia, Santiago, Metropolitana de Santiago, 7500571, CHL"
+  function parseArcGisSuggestion(text, regiones) {
+    var parts = clean(text).split(',').map(function (x) { return clean(x); }).filter(Boolean);
+    while (parts.length && (/^(chl|chile)$/i.test(parts[parts.length - 1]) || /^\d{4,7}$/.test(parts[parts.length - 1]))) {
+      parts.pop();
+    }
+    var first = parts.shift() || '';
+    var region = null;
+    for (var i = parts.length - 1; i >= 0 && !region; i--) {
+      region = matchRegion(parts[i], regiones);
+    }
+    var comuna = region ? matchComuna(region, parts) : '';
+    var split = splitStreetAndNumber(first, '');
+    return {
+      region: region ? region.name : '',
+      comuna: comuna,
+      calle: split.calle,
+      numero: split.numero
+    };
+  }
+
+  // Combina los atributos de findAddressCandidates con el texto de la sugerencia.
+  function resolveArcGisAddress(attrs, suggestionText, regiones) {
+    attrs = attrs || {};
+    var base = parseArcGisSuggestion(suggestionText || '', regiones);
+    var region = matchRegion(attrs.Region, regiones, attrs.RegionAbbr);
+    if (!region && base.region) region = matchRegion(base.region, regiones);
+    var comuna = '';
+    if (region) {
+      comuna = matchComuna(region, [attrs.City, attrs.District, attrs.Subregion, base.comuna]);
+    }
+    var split = splitStreetAndNumber(attrs.StAddr || '', attrs.AddNum || '');
+    var calle = split.calle || clean(attrs.StName) || base.calle;
+    var numero = split.numero || base.numero;
+    return {
+      region: region ? region.name : '',
+      comuna: comuna,
+      calle: clean(calle),
+      numero: clean(numero)
+    };
+  }
+
   /**
    * Valida un envío contra las reglas de la plantilla.
    * @param s        envío
@@ -218,6 +428,12 @@
     duplicateMatch: duplicateMatch,
     findDuplicatePairs: findDuplicatePairs,
     duplicateText: duplicateText,
+    normalizePlace: normalizePlace,
+    matchRegion: matchRegion,
+    matchComuna: matchComuna,
+    splitStreetAndNumber: splitStreetAndNumber,
+    parseArcGisSuggestion: parseArcGisSuggestion,
+    resolveArcGisAddress: resolveArcGisAddress,
     validateShipment: validateShipment,
     firstErrorField: firstErrorField,
     toRow: toRow,
